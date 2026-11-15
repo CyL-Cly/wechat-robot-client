@@ -7,6 +7,7 @@ import (
 )
 
 type AIConfig struct {
+	Provider              string
 	BaseURL               string
 	APIKey                string
 	Model                 string
@@ -14,6 +15,8 @@ type AIConfig struct {
 	ImageRecognitionModel string
 	Prompt                string
 	MaxCompletionTokens   int
+	ReasoningEffort       string
+	CodexSandbox          string
 	ImageAISettings       datatypes.JSON
 	TTSModel              string
 	TTSSettings           datatypes.JSON

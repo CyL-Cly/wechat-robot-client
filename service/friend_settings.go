@@ -55,6 +55,15 @@ func (s *FriendSettingsService) InitByMessage(message *model.Message) error {
 func (s *FriendSettingsService) GetAIConfig() settings.AIConfig {
 	aiConfig := settings.AIConfig{}
 	if s.globalSettings != nil {
+		if s.globalSettings.ChatProvider != "" {
+			aiConfig.Provider = s.globalSettings.ChatProvider
+		}
+		if s.globalSettings.ReasoningEffort != "" {
+			aiConfig.ReasoningEffort = s.globalSettings.ReasoningEffort
+		}
+		if s.globalSettings.CodexSandbox != "" {
+			aiConfig.CodexSandbox = s.globalSettings.CodexSandbox
+		}
 		if s.globalSettings.ChatBaseURL != "" {
 			aiConfig.BaseURL = s.globalSettings.ChatBaseURL
 		}
@@ -84,6 +93,15 @@ func (s *FriendSettingsService) GetAIConfig() settings.AIConfig {
 		}
 	}
 	if s.friendSettings != nil {
+		if s.friendSettings.ChatProvider != nil && *s.friendSettings.ChatProvider != "" {
+			aiConfig.Provider = *s.friendSettings.ChatProvider
+		}
+		if s.friendSettings.ReasoningEffort != nil && *s.friendSettings.ReasoningEffort != "" {
+			aiConfig.ReasoningEffort = *s.friendSettings.ReasoningEffort
+		}
+		if s.friendSettings.CodexSandbox != nil && *s.friendSettings.CodexSandbox != "" {
+			aiConfig.CodexSandbox = *s.friendSettings.CodexSandbox
+		}
 		if s.friendSettings.ChatBaseURL != nil && *s.friendSettings.ChatBaseURL != "" {
 			aiConfig.BaseURL = *s.friendSettings.ChatBaseURL
 		}

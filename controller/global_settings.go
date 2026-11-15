@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"strings"
 	"wechat-robot-client/model"
 	"wechat-robot-client/pkg/appx"
 	"wechat-robot-client/pkg/utils"
@@ -39,9 +40,21 @@ func (ct *GlobalSettings) SaveGlobalSettings(c *gin.Context) {
 		return
 	}
 	if req.ChatAIEnabled != nil && *req.ChatAIEnabled {
-		if req.ChatAPIKey == "" || req.ChatBaseURL == "" || req.ChatModel == "" || req.ImageRecognitionModel == "" || req.ChatPrompt == "" {
+		if req.ChatModel == "" || req.ImageRecognitionModel == "" || req.ChatPrompt == "" {
 			resp.ToErrorResponse(errors.New("参数错误"))
 			return
+		}
+		requireCompat := !isCodexChatProvider(req.ChatProvider, req.ChatModel, req.ChatBaseURL)
+		if !requireCompat {
+			if (req.MemoryEnabled != nil && *req.MemoryEnabled) || (req.ChatRoomSummaryEnabled != nil && *req.ChatRoomSummaryEnabled) {
+				requireCompat = true
+			}
+		}
+		if requireCompat {
+			if req.ChatAPIKey == "" || req.ChatBaseURL == "" {
+				resp.ToErrorResponse(errors.New("参数错误"))
+				return
+			}
 		}
 	}
 	if req.ImageAIEnabled != nil && *req.ImageAIEnabled {
@@ -140,4 +153,26 @@ func (ct *GlobalSettings) SaveGlobalSettings(c *gin.Context) {
 		return
 	}
 	resp.ToResponse(nil)
+}
+
+func isCodexChatProvider(provider, model, baseURL string) bool {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	switch p {
+	case "codex_cli", "codex", "codex-cli", "codex_linux":
+		return true
+	case "openai_compatible", "openai", "openai-compatible", "openai_compat":
+		return false
+	case "":
+		m := strings.ToLower(strings.TrimSpace(model))
+		u := strings.ToLower(strings.TrimSpace(baseURL))
+		if m == "codex" || strings.HasPrefix(m, "codex:") || strings.HasPrefix(m, "codex-") {
+			return true
+		}
+		if u == "codex://cli" || strings.HasPrefix(u, "codex://") {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
 }

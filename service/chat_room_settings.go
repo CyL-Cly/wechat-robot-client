@@ -56,6 +56,15 @@ func (s *ChatRoomSettingsService) InitByMessage(message *model.Message) error {
 func (s *ChatRoomSettingsService) GetAIConfig() settings.AIConfig {
 	aiConfig := settings.AIConfig{}
 	if s.globalSettings != nil {
+		if s.globalSettings.ChatProvider != "" {
+			aiConfig.Provider = s.globalSettings.ChatProvider
+		}
+		if s.globalSettings.ReasoningEffort != "" {
+			aiConfig.ReasoningEffort = s.globalSettings.ReasoningEffort
+		}
+		if s.globalSettings.CodexSandbox != "" {
+			aiConfig.CodexSandbox = s.globalSettings.CodexSandbox
+		}
 		if s.globalSettings.ChatBaseURL != "" {
 			aiConfig.BaseURL = s.globalSettings.ChatBaseURL
 		}
@@ -85,6 +94,15 @@ func (s *ChatRoomSettingsService) GetAIConfig() settings.AIConfig {
 		}
 	}
 	if s.chatRoomSettings != nil {
+		if s.chatRoomSettings.ChatProvider != nil && *s.chatRoomSettings.ChatProvider != "" {
+			aiConfig.Provider = *s.chatRoomSettings.ChatProvider
+		}
+		if s.chatRoomSettings.ReasoningEffort != nil && *s.chatRoomSettings.ReasoningEffort != "" {
+			aiConfig.ReasoningEffort = *s.chatRoomSettings.ReasoningEffort
+		}
+		if s.chatRoomSettings.CodexSandbox != nil && *s.chatRoomSettings.CodexSandbox != "" {
+			aiConfig.CodexSandbox = *s.chatRoomSettings.CodexSandbox
+		}
 		if s.chatRoomSettings.ChatBaseURL != nil && *s.chatRoomSettings.ChatBaseURL != "" {
 			aiConfig.BaseURL = *s.chatRoomSettings.ChatBaseURL
 		}

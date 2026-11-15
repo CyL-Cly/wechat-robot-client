@@ -2228,7 +2228,11 @@ func (s *MessageService) GetFriendAIMessageContext(message *model.Message) ([]op
 }
 
 func (s *MessageService) ResetFriendAIMessageContext(message *model.Message) error {
-	return s.msgRepo.ResetFriendAIMessageContext(message)
+	err := s.msgRepo.ResetFriendAIMessageContext(message)
+	if message != nil {
+		ResetCodexSession(vars.RobotRuntime.RobotID, message.FromWxID, message.SenderWxID, false)
+	}
+	return err
 }
 
 func (s *MessageService) GetChatRoomAIMessageContext(message *model.Message) ([]openai.ChatCompletionMessageParamUnion, error) {
@@ -2249,7 +2253,11 @@ func (s *MessageService) UpdateMessage(message *model.Message) error {
 }
 
 func (s *MessageService) ResetChatRoomAIMessageContext(message *model.Message) error {
-	return s.msgRepo.ResetChatRoomAIMessageContext(message)
+	err := s.msgRepo.ResetChatRoomAIMessageContext(message)
+	if message != nil {
+		ResetCodexSession(vars.RobotRuntime.RobotID, message.FromWxID, message.SenderWxID, true)
+	}
+	return err
 }
 
 func (s *MessageService) GetAIMessageContext(message *model.Message) ([]openai.ChatCompletionMessageParamUnion, error) {

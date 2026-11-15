@@ -11,6 +11,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 
 	"wechat-robot-client/interface/settings"
+	"wechat-robot-client/pkg/codexbridge"
 	"wechat-robot-client/pkg/robotctx"
 	"wechat-robot-client/repository"
 	"wechat-robot-client/vars"
@@ -68,6 +69,13 @@ func (s *AIChatService) Chat(robotCtx robotctx.RobotContext, aiMessages []openai
 	}
 	// 群友单独的对话记录
 	aiMessages = append(systemMessages, aiMessages...)
+
+	// Codex CLI is a first-class engine selected in the admin panel.
+	// The OpenAI-compatible path below is unchanged when the provider
+	// is empty or openai_compatible.
+	if codexbridge.IsCodexProvider(aiConfig.Provider, aiConfig.Model, aiConfig.BaseURL) {
+		return s.chatWithCodexCLI(robotCtx, aiConfig, systemMessages, aiMessages)
+	}
 
 	client := openai.NewClient(
 		option.WithAPIKey(aiConfig.APIKey),
