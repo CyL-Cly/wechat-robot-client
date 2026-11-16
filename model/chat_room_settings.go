@@ -13,7 +13,7 @@ type ChatRoomSettings struct {
 	ChatProvider              *string              `gorm:"column:chat_provider;type:varchar(32);comment:聊天引擎覆盖，空则继承全局" json:"chat_provider"`
 	ChatAITrigger             *string              `gorm:"column:chat_ai_trigger;type:varchar(20);default:'';comment:触发聊天AI的关键词" json:"chat_ai_trigger"`
 	ChatBaseURL               *string              `gorm:"column:chat_base_url;type:varchar(255);default:'';comment:聊天AI的基础URL地址" json:"chat_base_url"`
-	ChatAPIKey                *string              `gorm:"column:chat_api_key;type:varchar(255);default:'';comment:聊天AI的API密钥" json:"chat_api_key"`
+	ChatAPIKey                *string              `gorm:"column:chat_api_key;type:varchar(2048);default:'';comment:聊天AI的API密钥" json:"chat_api_key"`
 	ChatModel                 *string              `gorm:"column:chat_model;type:varchar(100);default:'';comment:聊天AI使用的模型名称" json:"chat_model"`
 	ReasoningEffort           *string              `gorm:"column:reasoning_effort;type:varchar(32);comment:推理强度覆盖，空则继承全局" json:"reasoning_effort"`
 	CodexSandbox              *string              `gorm:"column:codex_sandbox;type:varchar(32);comment:Codex沙箱覆盖，空则继承全局" json:"codex_sandbox"`
