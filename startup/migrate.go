@@ -40,6 +40,13 @@ func autoMigrateTasks() []migrateTask {
 				&model.Skill{},
 				&model.SystemPrompt{},
 				&model.Contact{},
+				&model.CodexRMSettings{},
+				&model.CodexRMCommand{},
+				&model.CodexRMGrant{},
+				&model.CodexRMAccess{},
+				&model.CodexRMGroup{},
+				&model.CodexRMSession{},
+				&model.CodexRMReceipt{},
 			},
 		},
 	}

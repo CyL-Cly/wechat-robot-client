@@ -38,17 +38,15 @@ func (ct *GlobalSettings) SaveGlobalSettings(c *gin.Context) {
 		resp.ToErrorResponse(errors.New("参数错误"))
 		return
 	}
-	if req.ChatAIEnabled != nil && *req.ChatAIEnabled {
-		if req.ChatAPIKey == "" || req.ChatBaseURL == "" || req.ChatModel == "" || req.ImageRecognitionModel == "" || req.ChatPrompt == "" {
-			resp.ToErrorResponse(errors.New("参数错误"))
-			return
-		}
-	}
 	if req.ImageAIEnabled != nil && *req.ImageAIEnabled {
 		if req.ImageAISettings == nil {
 			resp.ToErrorResponse(errors.New("参数错误"))
 			return
 		}
+	}
+	if err := req.GroupNoticeOptions.Validate(req.LeaveChatRoomAlertEnabled, req.LeaveChatRoomAlertText); err != nil {
+		resp.ToErrorResponse(err)
+		return
 	}
 	if req.WelcomeEnabled != nil && *req.WelcomeEnabled {
 		if req.WelcomeType == "" {
@@ -105,7 +103,7 @@ func (ct *GlobalSettings) SaveGlobalSettings(c *gin.Context) {
 		}
 	}
 	if req.ChatRoomSummaryEnabled != nil && *req.ChatRoomSummaryEnabled {
-		if req.ChatRoomSummaryModel == "" || req.ChatRoomSummaryCron == "" {
+		if req.ChatRoomSummaryCron == "" {
 			resp.ToErrorResponse(errors.New("参数错误"))
 			return
 		}

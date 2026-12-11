@@ -47,6 +47,71 @@ func (m *Message) GetByMsgID(msgId int64) (*model.Message, error) {
 	return &message, nil
 }
 
+// Match slash commands with the same optional WeChat mention delimiter used by the group command router.
+const wxSlashCommandPattern = "^[[:space:]]*(@[^ ]* [[:space:]]*)?/"
+const privateSlashCommandPattern = "^[[:space:]]*/"
+
+func aiHistoryWithoutCommands(query *gorm.DB, commandPattern string) *gorm.DB {
+	// New command replies carry a marker. For older replies, match the persisted
+	// command receipt and WeChat's outgoing message in the same chat and time window.
+	return query.Where("COALESCE(messages.message_source, '') <> ?", model.CommandReplySource).
+		Where(`NOT (
+			(messages.is_chat_room = 1 OR messages.sender_wxid = messages.from_wxid)
+			AND (messages.type = 1 OR (messages.type = 49 AND messages.app_msg_type = 57))
+			AND COALESCE(CASE WHEN messages.type = 49 THEN EXTRACTVALUE(messages.content, '/msg/appmsg/title') ELSE messages.content END, '') REGEXP ?
+		)`, commandPattern).
+		Where(`NOT (
+			messages.type = 1 AND messages.sender_wxid = messages.to_wxid AND messages.content <> ''
+			AND EXISTS (
+				SELECT 1 FROM codexrm_receipts AS receipt
+				JOIN messages AS command ON command.msg_id = receipt.msg_id
+				WHERE command.from_wxid = messages.from_wxid AND command.is_chat_room = messages.is_chat_room
+					AND command.id < messages.id AND command.sender_wxid <> messages.sender_wxid
+					AND receipt.state IN ('sent', 'failed', 'uncertain')
+					AND receipt.updated_at BETWEEN messages.created_at - 10 AND messages.created_at + 10
+					AND (receipt.command_name <> '' OR
+						COALESCE(CASE WHEN command.type = 49 AND command.app_msg_type = 57 THEN
+							EXTRACTVALUE(command.content, '/msg/appmsg/title')
+						WHEN command.type = 1 THEN command.content END, '') REGEXP ?)
+					AND (
+						BINARY messages.content = BINARY LEFT(receipt.reply, 1500)
+						OR BINARY messages.content = BINARY RIGHT(receipt.reply, MOD(CHAR_LENGTH(receipt.reply) - 1, 1500) + 1)
+						OR (CHAR_LENGTH(messages.content) = 1500
+							AND MOD(LOCATE(CONVERT(messages.content USING utf8mb4) COLLATE utf8mb4_bin,
+								CONVERT(receipt.reply USING utf8mb4) COLLATE utf8mb4_bin) - 1, 1500) = 0)
+					)
+			)
+		)`, commandPattern)
+}
+
+func (m *Message) AIQuoteExcluded(message *model.Message) (bool, error) {
+	commandPattern := privateSlashCommandPattern
+	if message.IsChatRoom {
+		commandPattern = wxSlashCommandPattern
+	}
+	var count int64
+	err := aiHistoryWithoutCommands(m.DB.WithContext(m.Ctx).Model(&model.Message{}), commandPattern).
+		Where("messages.id = ?", message.ID).Count(&count).Error
+	return count == 0, err
+}
+
+func (m *Message) GroupConversation(group string, through, before int64, keyword string, limit int) ([]*model.Message, error) {
+	query := m.DB.WithContext(m.Ctx).Model(&model.Message{}).
+		Select("messages.*, COALESCE(NULLIF(chat_room_members.remark, ''), chat_room_members.nickname, '') AS sender_nickname").
+		Joins("LEFT JOIN chat_room_members ON chat_room_members.wechat_id = messages.sender_wxid AND chat_room_members.chat_room_id = messages.from_wxid").
+		Where("messages.from_wxid = ? AND messages.is_chat_room = ? AND messages.id <= ?", group, true, through)
+	if before > 0 {
+		query = query.Where("messages.id < ?", before)
+	}
+	if keyword != "" {
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keyword) + "%"
+		query = query.Where("messages.is_recalled = ? AND messages.type = ? AND messages.content LIKE ? ESCAPE '!'", false, model.MsgTypeText, pattern)
+	}
+	var rows []*model.Message
+	err := aiHistoryWithoutCommands(query, wxSlashCommandPattern).Order("messages.id DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 func (m *Message) GetByContactID(req dto.ChatHistoryRequest, pager appx.Pager) ([]*model.Message, int64, error) {
 	var messages []*model.Message
 	var total int64
@@ -105,7 +170,8 @@ func (m *Message) SetMessageIsInContext(message *model.Message) error {
 func (m *Message) GetFriendAIMessageContext(message *model.Message) ([]*model.Message, error) {
 	var messages []*model.Message
 	tenMinutesAgo := time.Now().Add(-10 * time.Minute).Unix()
-	err := m.DB.WithContext(m.Ctx).Where("id < ?", message.ID).
+	err := aiHistoryWithoutCommands(m.DB.WithContext(m.Ctx).Model(&model.Message{}), privateSlashCommandPattern).
+		Where("id < ?", message.ID).
 		Where("from_wxid = ?", message.FromWxID).
 		Where("created_at >= ?", tenMinutesAgo).
 		Where("`type` in (1, 3) OR (`type` = 49 AND `app_msg_type` = 57)").
@@ -129,7 +195,7 @@ func (m *Message) ResetFriendAIMessageContext(message *model.Message) error {
 func (m *Message) GetChatRoomAIMessageContext(message *model.Message) ([]*model.Message, error) {
 	var messages []*model.Message
 	tenMinutesAgo := time.Now().Add(-10 * time.Minute).Unix()
-	err := m.DB.WithContext(m.Ctx).Where("id < ?", message.ID).
+	err := aiHistoryWithoutCommands(m.DB.WithContext(m.Ctx).Model(&model.Message{}), wxSlashCommandPattern).Where("id < ?", message.ID).
 		Where("from_wxid = ?", message.FromWxID).
 		Where("(sender_wxid = ? AND is_ai_context = 1) OR reply_wxid = ?", message.SenderWxID, message.SenderWxID).
 		Where("created_at >= ?", tenMinutesAgo).
@@ -397,7 +463,7 @@ func (m *Message) GetRecentTextMessages(sinceID int64, limit int) ([]*model.Mess
 
 func (m *Message) GetFriendTextMessagesInIDRange(contactWxID string, startMsgID, endMsgID int64, limit int) ([]*model.Message, error) {
 	var messages []*model.Message
-	query := m.DB.WithContext(m.Ctx).
+	query := aiHistoryWithoutCommands(m.DB.WithContext(m.Ctx).Model(&model.Message{}), privateSlashCommandPattern).
 		Where("from_wxid = ?", contactWxID).
 		Where("id >= ? AND id <= ?", startMsgID, endMsgID).
 		Where("`type` = 1 AND content != ''").
@@ -415,7 +481,7 @@ func (m *Message) GetChatRoomTextMessagesInIDRange(chatRoomID string, startMsgID
 
 func (m *Message) GetChatRoomTextMessagesInIDRangeExcludeSenders(chatRoomID string, startMsgID, endMsgID int64, excludeWxIDs []string, limit int) ([]*model.Message, error) {
 	var messages []*model.Message
-	query := m.DB.WithContext(m.Ctx).
+	query := aiHistoryWithoutCommands(m.DB.WithContext(m.Ctx).Model(&model.Message{}), wxSlashCommandPattern).
 		Where("from_wxid = ?", chatRoomID).
 		Where("id >= ? AND id <= ?", startMsgID, endMsgID).
 		Where("`type` = 1 AND content != ''").

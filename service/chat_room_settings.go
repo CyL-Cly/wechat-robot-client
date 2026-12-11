@@ -248,13 +248,14 @@ func (s *ChatRoomSettingsService) GetChatRoomWelcomeConfig(chatRoomID string) (*
 	}
 	if chatRoomSetting == nil {
 		return &model.ChatRoomSettings{
-			WelcomeEnabled:  globalSettings.WelcomeEnabled,
-			WelcomeType:     globalSettings.WelcomeType,
-			WelcomeText:     globalSettings.WelcomeText,
-			WelcomeEmojiMD5: globalSettings.WelcomeEmojiMD5,
-			WelcomeEmojiLen: globalSettings.WelcomeEmojiLen,
-			WelcomeImageURL: globalSettings.WelcomeImageURL,
-			WelcomeURL:      globalSettings.WelcomeURL,
+			GroupNoticeOptions: globalSettings.GroupNoticeOptions,
+			WelcomeEnabled:     globalSettings.WelcomeEnabled,
+			WelcomeType:        globalSettings.WelcomeType,
+			WelcomeText:        globalSettings.WelcomeText,
+			WelcomeEmojiMD5:    globalSettings.WelcomeEmojiMD5,
+			WelcomeEmojiLen:    globalSettings.WelcomeEmojiLen,
+			WelcomeImageURL:    globalSettings.WelcomeImageURL,
+			WelcomeURL:         globalSettings.WelcomeURL,
 		}, nil
 	}
 	return chatRoomSetting, nil
@@ -298,6 +299,7 @@ func (s *ChatRoomSettingsService) GetLeaveChatRoomConfig(chatRoomID string) *mod
 	}
 	if globalSettings != nil {
 		return &model.ChatRoomSettings{
+			GroupNoticeOptions:        globalSettings.GroupNoticeOptions,
 			LeaveChatRoomAlertEnabled: globalSettings.LeaveChatRoomAlertEnabled,
 			LeaveChatRoomAlertText:    globalSettings.LeaveChatRoomAlertText,
 		}

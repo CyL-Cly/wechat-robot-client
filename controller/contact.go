@@ -18,7 +18,16 @@ func NewContactController() *Contact {
 
 func (ct *Contact) SyncContact(c *gin.Context) {
 	resp := appx.NewResponse(c)
-	err := service.NewContactService(c).SyncContact(false)
+	var input struct {
+		SyncMembers bool `json:"sync_members"`
+	}
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&input); err != nil {
+			resp.ToErrorResponse(errors.New("通讯录同步参数无效"))
+			return
+		}
+	}
+	err := service.NewContactService(c).SyncContact(input.SyncMembers)
 	if err != nil {
 		resp.ToErrorResponse(err)
 		return

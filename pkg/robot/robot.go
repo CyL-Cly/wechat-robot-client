@@ -283,43 +283,46 @@ func (r *Robot) DownloadVideo(ctx context.Context, message model.Message) (io.Re
 	return pr, filename, nil
 }
 
-func (r *Robot) DownloadVoice(ctx context.Context, message model.Message) ([]byte, string, string, error) {
-	var voiceXml VoiceMessageXml
-	err := r.XmlDecoder(message.Content, &voiceXml)
-	if err != nil {
-		return nil, "", "", err
+// DownloadVoiceOriginal keeps the protocol bytes unchanged for archived forwards.
+func (r *Robot) DownloadVoiceOriginal(ctx context.Context, message model.Message, maxBytes int64) ([]byte, error) {
+	var voiceXML VoiceMessageXml
+	if err := r.XmlDecoder(message.Content, &voiceXML); err != nil {
+		return nil, err
 	}
-
-	// 检查上下文是否已取消
-	if ctx.Err() != nil {
-		return nil, "", "", ctx.Err()
+	totalLen := voiceXML.Voicemsg.Length
+	if totalLen <= 0 || totalLen > maxBytes {
+		return nil, errors.New("语音原件大小超出限制")
 	}
-
-	var voiceDataStr strings.Builder
-	var base64Data string
-	totalLen := voiceXml.Voicemsg.Length
-	const chunkSize = int64(60 * 1024) // 60 KB
-	for startPos := int64(0); startPos < totalLen; startPos += chunkSize {
-		currentChunkSize := chunkSize
-		if startPos+currentChunkSize > totalLen {
-			currentChunkSize = totalLen - startPos
+	const chunkSize = int64(60 * 1024)
+	data := make([]byte, 0, totalLen)
+	for offset := int64(0); offset < totalLen; offset += chunkSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		base64Data, err = r.Client.DownloadVoice(DownloadVoiceRequest{
-			Wxid:         r.WxID,
-			MsgId:        message.MsgId,
-			Bufid:        voiceXml.Voicemsg.BufID,
-			FromUserName: voiceXml.Voicemsg.FromUsername,
-			Offset:       startPos,
-			Length:       currentChunkSize,
+		length := min(chunkSize, totalLen-offset)
+		encoded, err := r.Client.DownloadVoice(DownloadVoiceRequest{
+			Wxid: r.WxID, MsgId: message.MsgId, Bufid: voiceXML.Voicemsg.BufID,
+			FromUserName: voiceXML.Voicemsg.FromUsername, Offset: offset, Length: length,
 		})
 		if err != nil {
-			return nil, "", "", err
+			return nil, err
 		}
-		voiceDataStr.WriteString(base64Data)
+		if int64(len(encoded)) > int64(base64.StdEncoding.EncodedLen(int(length))) {
+			return nil, errors.New("语音分片大小无效")
+		}
+		chunk, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || int64(len(chunk)) != length {
+			return nil, errors.New("语音分片不完整")
+		}
+		data = append(data, chunk...)
 	}
-	silkData, err := base64.StdEncoding.DecodeString(voiceDataStr.String())
+	return data, nil
+}
+
+func (r *Robot) DownloadVoice(ctx context.Context, message model.Message) ([]byte, string, string, error) {
+	silkData, err := r.DownloadVoiceOriginal(ctx, message, 64<<20)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("将silk base64编码转成字节数组错误: %w", err)
+		return nil, "", "", err
 	}
 	inFile, err := os.CreateTemp("", "silk_*.silk")
 	if err != nil {

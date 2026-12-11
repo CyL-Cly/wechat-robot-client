@@ -2,17 +2,24 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
 	"strings"
-
-	"github.com/openai/openai-go/v3"
+	"time"
 
 	"wechat-robot-client/model"
+	"wechat-robot-client/pkg/robot"
+	"wechat-robot-client/vars"
 )
 
 type AIMomentService struct {
-	ctx context.Context
+	ctx    context.Context
+	author string
 }
 
 type MomentMood struct {
@@ -20,168 +27,97 @@ type MomentMood struct {
 	Comment string `json:"comment"`
 }
 
-func NewAIMomentService(ctx context.Context) *AIMomentService {
-	return &AIMomentService{
-		ctx: ctx,
+func (s *AIMomentService) run(instructions, content string, images []string) (string, error) {
+	if !replyAllowed(s.author) {
+		return "", errors.New("此朋友圈发布者未授权 Codex")
 	}
+	return CodexRM().runTask(s.ctx, map[string]any{"kind": "moments", "wxId": s.author}, instructions, content, images)
 }
 
-func (s *AIMomentService) UnderstandImage(imageURLs []string, momentSettings model.MomentSettings) (openai.ChatCompletionMessage, error) {
-	if len(imageURLs) == 0 {
-		return openai.ChatCompletionMessage{}, fmt.Errorf("缺少图片地址")
+func (s *AIMomentService) describe(media []robot.Media, video bool) (string, error) {
+	if vars.RobotRuntime == nil {
+		return "", errors.New("微信尚未登录")
 	}
-	if momentSettings.ImageUnderstandingModel == "" {
-		return openai.ChatCompletionMessage{}, fmt.Errorf("图片理解模型不能为空")
+	images := make([]string, 0, 4)
+	budget := 3 << 20
+	for _, item := range media {
+		if len(images) == 4 {
+			break
+		}
+		if item.URL.Value == "" {
+			continue
+		}
+		encoded, err := vars.RobotRuntime.FriendCircleDownFriendCircleMedia(item.URL.Value, "")
+		if err != nil {
+			continue
+		}
+		limit := budget
+		if video {
+			limit = 32 << 20
+		}
+		if len(encoded) > base64.StdEncoding.EncodedLen(limit) {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			continue
+		}
+		if video {
+			raw, err = momentVideoFrame(s.ctx, raw)
+			if err != nil {
+				continue
+			}
+		}
+		mime := http.DetectContentType(raw)
+		switch mime {
+		case "image/jpeg", "image/png", "image/gif", "image/webp":
+			if len(raw) <= budget {
+				images = append(images, "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(raw))
+				budget -= len(raw)
+			}
+		}
 	}
+	if len(images) == 0 {
+		return "", errors.New("无法读取朋友圈媒体")
+	}
+	return s.run("客观描述微信朋友圈图片或视频画面的主要内容。不要推测画面外的信息。", "请输出一段简洁的中文描述。", images)
+}
 
-	systemMessage := openai.SystemMessage("你是朋友圈多媒体内容理解助手，请客观描述图片中的主要内容、场景、地点、人物、动作和情绪，不要编造不可见的信息，除非所有图片都获取失败，否则你只描述你看到的，获取失败的图片则忽略。")
-	parts := []openai.ChatCompletionContentPartUnionParam{
-		openai.TextContentPart("请理解这些微信朋友圈图片内容，输出一段简洁、客观的中文描述。"),
-	}
-	for _, imageURL := range imageURLs {
-		parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
-			URL:    strings.TrimSpace(imageURL),
-			Detail: "auto",
-		}))
-	}
-
-	req := openai.ChatCompletionNewParams{
-		Model: momentSettings.ImageUnderstandingModel,
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			systemMessage,
-			openai.UserMessage(parts),
-		},
-	}
-	client := newOpenAIClient(momentSettings.AIAPIKey, momentSettings.AIBaseURL)
-	ctx := s.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	assistantMsg, err := streamChatCompletionMessage(ctx, &client, req)
+func momentVideoFrame(ctx context.Context, raw []byte) ([]byte, error) {
+	file, err := os.CreateTemp("", "wx-moment-*.mp4")
 	if err != nil {
-		return openai.ChatCompletionMessage{}, err
+		return nil, err
 	}
-	if assistantMsg.Content == "" {
-		return openai.ChatCompletionMessage{}, fmt.Errorf("AI返回了空内容，请联系管理员")
+	defer os.Remove(file.Name())
+	_, err = file.Write(raw)
+	closeErr := file.Close()
+	if err := errors.Join(err, closeErr); err != nil {
+		return nil, err
 	}
-	return assistantMsg, nil
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", file.Name(),
+		"-an", "-vf", "scale=640:-2", "-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1").Output()
 }
 
-func (s *AIMomentService) UnderstandVideo(videoURL string, momentSettings model.MomentSettings) (openai.ChatCompletionMessage, error) {
-	if videoURL == "" {
-		return openai.ChatCompletionMessage{}, fmt.Errorf("视频链接不能为空")
-	}
-	if momentSettings.VideoUnderstandingModel == "" {
-		return openai.ChatCompletionMessage{}, fmt.Errorf("视频理解模型不能为空")
-	}
-
-	req := openai.ChatCompletionNewParams{
-		Model: momentSettings.VideoUnderstandingModel,
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.SystemMessage("你是朋友圈多媒体内容理解助手，请客观描述视频中的主要内容、场景、人物、动作和情绪，不要编造不可见的信息。"),
-			openai.UserMessage(fmt.Sprintf("请理解这个朋友圈视频内容，输出一段简洁、客观的中文描述。\n视频链接：%s", videoURL)),
-		},
-	}
-	client := newOpenAIClient(momentSettings.AIAPIKey, momentSettings.AIBaseURL)
-	ctx := s.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	assistantMsg, err := streamChatCompletionMessage(ctx, &client, req)
-	if err != nil {
-		return openai.ChatCompletionMessage{}, err
-	}
-	if assistantMsg.Content == "" {
-		return openai.ChatCompletionMessage{}, fmt.Errorf("AI返回了空内容，请联系管理员")
-	}
-	return assistantMsg, nil
-}
-
-func (s *AIMomentService) GetMomentMood(content string, momentSettings model.MomentSettings) *MomentMood {
-	client := newOpenAIClient(momentSettings.AIAPIKey, momentSettings.AIBaseURL)
-
-	aiMessages := []openai.ChatCompletionMessageParamUnion{
-		openai.SystemMessage(`朋友在社交平台上发了一条动态，请根据动态内容，判断这条动态是否适合点赞和评论：
-如果朋友发了一条开心的动态，那么适合点赞和评论，表示祝贺。
-如果朋友发了一条悲伤的动态，那么适合评论，表示安慰，但是不适合点赞。
-举个例子，如果朋友生病了，那么适合评论，表示安慰，但是不适合点赞。
-如果好友发布的是亲人去世或者某个知名人士去世的消息，则统一按照不适合点赞和评论处理。		
-`),
-		openai.UserMessage(content),
-	}
-
+func (s *AIMomentService) GetMomentMood(content string) *MomentMood {
+	const instructions = "判断朋友圈是否适合点赞和评论。开心的动态可以点赞和评论，悲伤或生病的动态适合评论，丧讯不点赞也不评论。仅返回 JSON 对象，like 和 comment 均为 yes 或 no。"
+	text, err := s.run(instructions, content, nil)
 	var result MomentMood
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"like": map[string]any{
-				"type":        "string",
-				"enum":        []string{"yes", "no"},
-				"description": "是否适合点赞，适合点赞返回 'yes'，不适合点赞返回 'no'",
-			},
-			"comment": map[string]any{
-				"type":        "string",
-				"enum":        []string{"yes", "no"},
-				"description": "是否适合评论，适合评论返回 'yes'，不适合评论返回 'no'",
-			},
-		},
-		"required":             []string{"like", "comment"},
-		"additionalProperties": false,
-	}
-
-	msg, err := streamChatCompletionMessage(
-		context.Background(),
-		&client,
-		openai.ChatCompletionNewParams{
-			Model:    momentSettings.WorkflowModel,
-			Messages: aiMessages,
-			ResponseFormat: openai.ChatCompletionNewParamsResponseFormatUnion{
-				OfJSONSchema: &openai.ResponseFormatJSONSchemaParam{
-					JSONSchema: openai.ResponseFormatJSONSchemaJSONSchemaParam{
-						Name:        "moment_mood",
-						Description: openai.String("根据好友发布的动态内容，判断这条动态是否适合点赞和评论。"),
-						Strict:      openai.Bool(true),
-						Schema:      schema,
-					},
-				},
-			},
-		},
-	)
-	if err != nil {
+	if err != nil || json.Unmarshal([]byte(cleanJSONContent(text)), &result) != nil ||
+		(result.Like != "yes" && result.Like != "no") || (result.Comment != "yes" && result.Comment != "no") {
 		return nil
 	}
-
-	if err := json.Unmarshal([]byte(msg.Content), &result); err != nil {
-		return nil
-	}
-
 	return &result
 }
 
-func (s *AIMomentService) Comment(content string, momentSettings model.MomentSettings) (openai.ChatCompletionMessage, error) {
-	systemPrompt := momentSettings.CommentPrompt
-	if momentSettings.MaxCompletionTokens != nil && *momentSettings.MaxCompletionTokens > 0 {
-		systemPrompt += fmt.Sprintf("\n\n请注意，每次回答不能超过%d个汉字。", *momentSettings.MaxCompletionTokens)
+func (s *AIMomentService) Comment(content string, settings model.MomentSettings) (string, error) {
+	instructions := strings.TrimSpace(settings.CommentPrompt)
+	if instructions == "" {
+		instructions = "用中文为这条朋友圈写一句自然且友善的短评论。只输出评论正文。"
 	}
-
-	aiMessages := []openai.ChatCompletionMessageParamUnion{
-		openai.SystemMessage(systemPrompt),
-		openai.UserMessage(content),
+	if max := settings.MaxCompletionTokens; max != nil && *max > 0 {
+		instructions += fmt.Sprintf("\n评论不能超过 %d 个字。", *max)
 	}
-
-	client := newOpenAIClient(momentSettings.AIAPIKey, momentSettings.AIBaseURL)
-	req := openai.ChatCompletionNewParams{
-		Model:    momentSettings.CommentModel,
-		Messages: aiMessages,
-	}
-
-	assistantMsg, err := streamChatCompletionMessage(context.Background(), &client, req)
-	if err != nil {
-		return openai.ChatCompletionMessage{}, err
-	}
-
-	if assistantMsg.Content == "" {
-		return openai.ChatCompletionMessage{}, fmt.Errorf("AI返回了空内容，请联系管理员")
-	}
-	return assistantMsg, nil
+	return s.run(instructions, content, nil)
 }

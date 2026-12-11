@@ -46,6 +46,10 @@ func (ct *ChatRoomSettings) SaveChatRoomSettings(c *gin.Context) {
 		resp.ToErrorResponse(errors.New("参数错误"))
 		return
 	}
+	if err := req.GroupNoticeOptions.Validate(req.LeaveChatRoomAlertEnabled, req.LeaveChatRoomAlertText); err != nil {
+		resp.ToErrorResponse(err)
+		return
+	}
 	if req.WelcomeEnabled != nil && *req.WelcomeEnabled {
 		if req.WelcomeType == "" {
 			resp.ToErrorResponse(errors.New("参数错误"))

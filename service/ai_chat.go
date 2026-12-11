@@ -172,31 +172,5 @@ func (s *AIChatService) buildGroupChatContext(chatRoomID, senderWxID string) str
 		}
 	}
 
-	msgRepo := repository.NewMessageRepo(s.ctx, vars.DB)
-	excludeWxIDs := make([]string, 0, 2)
-	if senderWxID != "" {
-		excludeWxIDs = append(excludeWxIDs, senderWxID)
-	}
-	if robotWxID := vars.RobotRuntime.WxID; robotWxID != "" && robotWxID != senderWxID {
-		excludeWxIDs = append(excludeWxIDs, robotWxID)
-	}
-	recentMsgs, err := msgRepo.GetRecentChatRoomMessages(chatRoomID, excludeWxIDs, 10)
-	if err != nil {
-		log.Printf("[GroupContext] 获取最近群消息失败: %v", err)
-	}
-	if len(recentMsgs) > 0 {
-		if sb.Len() > 0 {
-			sb.WriteString("\n")
-		}
-		sb.WriteString("[最近群聊消息]\n")
-		for _, msg := range recentMsgs {
-			nickname := msg.SenderNickname
-			if nickname == "" {
-				nickname = msg.SenderWxID
-			}
-			fmt.Fprintf(&sb, "[%s]: %s\n", nickname, msg.Content)
-		}
-	}
-
 	return sb.String()
 }

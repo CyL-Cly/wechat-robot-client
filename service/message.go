@@ -84,6 +84,9 @@ func (s *MessageService) logPluginMatch(messagePlugin plugin.MessageHandler, msg
 
 // ProcessTextMessage 处理文本消息
 func (s *MessageService) ProcessTextMessage(message *model.Message, msgSettings settings.Settings) {
+	if isRetiredChatCommand(message, message.Content) {
+		return
+	}
 	msgCtx := &plugin.MessageContext{
 		Context:        s.ctx,
 		Settings:       msgSettings,
@@ -149,6 +152,9 @@ func (s *MessageService) ProcessReferMessage(message *model.Message, msgSettings
 		log.Printf("解析引用消息失败: %v", err)
 		return
 	}
+	if isRetiredChatCommand(message, xmlMessage.AppMsg.Title) {
+		return
+	}
 	referMessageID, err := strconv.ParseInt(xmlMessage.AppMsg.ReferMsg.SvrID, 10, 64)
 	if err != nil {
 		log.Printf("解析引用消息ID失败: %v", err)
@@ -207,6 +213,12 @@ func (s *MessageService) ProcessRedEnvelopesMessage(message *model.Message, msgS
 
 // ProcessAppMessage 处理应用消息
 func (s *MessageService) ProcessAppMessage(message *model.Message, msgSettings settings.Settings) {
+	if message.AppMsgType == model.AppMsgTypeChatHistory && !message.IsChatRoom {
+		HandleCodexRM(&plugin.MessageContext{
+			Context: s.ctx, Settings: msgSettings, Message: message, MessageService: s,
+		})
+		return
+	}
 	if message.AppMsgType == model.AppMsgTypequote {
 		s.ProcessReferMessage(message, msgSettings)
 		return
@@ -423,20 +435,7 @@ func (s *MessageService) ProcessNewChatRoomMemberMessage(message *model.Message,
 		if len(newMembers) == 0 {
 			return
 		}
-		var title string
-		if len(newMembers) > 1 {
-			title = fmt.Sprintf("欢迎%d位家人加入群聊", len(newMembers))
-		} else if newMembers[0].Nickname != "" {
-			title = fmt.Sprintf("欢迎%s加入群聊", newMembers[0].Nickname)
-		} else {
-			title = "欢迎新成员加入群聊"
-		}
-		err := s.ShareLink(message.FromWxID, robot.ShareLinkMessage{
-			Title:    title,
-			Des:      welcomeConfig.WelcomeText,
-			Url:      welcomeConfig.WelcomeURL,
-			ThumbUrl: robot.CDATAString(newMembers[0].Avatar),
-		})
+		err := s.ShareLink(message.FromWxID, groupWelcomeCard(welcomeConfig, newMembers))
 		if err != nil {
 			log.Println("发送欢迎链接消息失败: ", err)
 		}
@@ -600,6 +599,7 @@ func (s *MessageService) ProcessMessage(syncResp robot.SyncMessage) {
 			// 消息太旧了，不处理了
 			continue
 		}
+		s.enqueueGroupCodex(&m, settings)
 		switch m.Type {
 		case model.MsgTypeText:
 			go s.ProcessTextMessage(&m, settings)
@@ -744,6 +744,14 @@ func (s *MessageService) MessageRevoke(req dto.MessageCommonRequest) error {
 }
 
 func (s *MessageService) SendTextMessage(toWxID, content string, at ...string) error {
+	return s.sendTextMessage(toWxID, content, "", at...)
+}
+
+func (s *MessageService) sendCommandReply(toWxID, content string) error {
+	return s.sendTextMessage(toWxID, content, model.CommandReplySource)
+}
+
+func (s *MessageService) sendTextMessage(toWxID, content, source string, at ...string) error {
 	atContent := ""
 	if len(at) > 0 {
 		// 手动拼接上 @ 符号和昵称
@@ -806,7 +814,7 @@ func (s *MessageService) SendTextMessage(toWxID, content string, at ...string) e
 					Type:               model.MsgTypeText,
 					Content:            content,
 					DisplayFullContent: "",
-					MessageSource:      "",
+					MessageSource:      source,
 					FromWxID:           toWxID,
 					ToWxID:             vars.RobotRuntime.WxID,
 					SenderWxID:         vars.RobotRuntime.WxID,
@@ -2033,6 +2041,14 @@ func (s *MessageService) buildQuoteAIMessage(msg *model.Message, isAssistant boo
 
 	switch xmlMessage.AppMsg.ReferMsg.Type {
 	case int(model.MsgTypeText):
+		referenced, found := s.getReferMessageByMsgID(xmlMessage.AppMsg.ReferMsg.SvrID)
+		if !found || referenced.FromWxID != msg.FromWxID {
+			return s.aiTextPartMessage(isAssistant, xmlMessage.AppMsg.Title), true
+		}
+		excluded, err := s.msgRepo.AIQuoteExcluded(referenced)
+		if err != nil || excluded {
+			return s.aiTextPartMessage(isAssistant, xmlMessage.AppMsg.Title), true
+		}
 		return s.aiTextPartMessage(isAssistant, xmlMessage.AppMsg.ReferMsg.Content, xmlMessage.AppMsg.Title), true
 	case int(model.MsgTypeImage):
 		referMsg, ok := s.getReferMessageByMsgID(xmlMessage.AppMsg.ReferMsg.SvrID)
@@ -2129,6 +2145,12 @@ func (s *MessageService) buildQuoteAIMessage(msg *model.Message, isAssistant boo
 				xmlMessage.AppMsg.Title,
 			)), true
 		case model.AppMsgTypequote:
+			if !msg.IsChatRoom {
+				excluded, err := s.msgRepo.AIQuoteExcluded(referMsg)
+				if err != nil || excluded || referMsg.FromWxID != msg.FromWxID {
+					return s.aiTextPartMessage(isAssistant, xmlMessage.AppMsg.Title), true
+				}
+			}
 			subRefMsg, err := s.msgRepo.GetByID(referMsg.ID)
 			if err != nil || subRefMsg == nil {
 				return openai.ChatCompletionMessageParamUnion{}, false
@@ -2291,4 +2313,39 @@ func (s *MessageService) ChatRoomAIDisabled(chatRoomID string) error {
 
 func (s *MessageService) GetChatRoomMember(chatRoomID string, wechatID string) (*model.ChatRoomMember, error) {
 	return s.crmRepo.GetChatRoomMember(chatRoomID, wechatID)
+}
+
+// Queue Codex group turns before the regular per-message goroutines can
+// reorder messages from the same WeChat sync batch.
+func (s *MessageService) enqueueGroupCodex(message *model.Message, settings settings.Settings) bool {
+	if !message.IsChatRoom {
+		return false
+	}
+	ctx := &plugin.MessageContext{Context: s.ctx, Settings: settings, Message: message, MessageContent: message.Content, MessageService: s}
+	switch message.Type {
+	case model.MsgTypeText, model.MsgTypeImage:
+	case model.MsgTypeApp:
+		if !isCodexChatRecord(message) {
+			if message.AppMsgType != model.AppMsgTypequote {
+				return false
+			}
+			quote, err := s.XmlDecoder(message.Content)
+			if err != nil {
+				return false
+			}
+			id, err := strconv.ParseInt(quote.AppMsg.ReferMsg.SvrID, 10, 64)
+			if err != nil {
+				return false
+			}
+			original, err := s.msgRepo.GetByMsgID(id)
+			if err != nil || original == nil {
+				return false
+			}
+			ctx.MessageContent = quote.AppMsg.Title
+			ctx.ReferMessage = original
+		}
+	default:
+		return false
+	}
+	return HandleCodexRM(ctx)
 }

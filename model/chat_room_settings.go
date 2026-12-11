@@ -7,6 +7,7 @@ import (
 )
 
 type ChatRoomSettings struct {
+	GroupNoticeOptions        `gorm:"embedded"`
 	ID                        int64                `gorm:"column:id;primaryKey;autoIncrement;comment:群聊配置表主键ID" json:"id"`
 	ChatRoomID                string               `gorm:"column:chat_room_id;type:varchar(64);default:'';index:idx_chat_room_id;comment:群聊微信ID" json:"chat_room_id"`
 	ChatAIEnabled             *bool                `gorm:"column:chat_ai_enabled;default:false;comment:是否启用AI聊天功能" json:"chat_ai_enabled"`

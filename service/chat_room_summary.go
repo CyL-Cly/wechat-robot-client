@@ -6,19 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	htmltemplate "html/template"
-	"log"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/chromedp/chromedp"
-	"github.com/openai/openai-go/v3"
 
+	"wechat-robot-client/model"
 	chatRoomSummaryTemplate "wechat-robot-client/pkg/templates/chatroomsummary"
 )
-
-const chatRoomSummaryMaxCompletionTokens = 4000
 
 type chatRoomSummaryReport struct {
 	Overall   string                    `json:"overall"`
@@ -75,24 +72,20 @@ type chatRoomSummaryResourceView struct {
 	Icon        string
 }
 
-func (s *ChatRoomService) generateChatRoomSummaryReport(ctx context.Context, apiKey, baseURL, summaryModel, chatRoomName string, content []string) (*chatRoomSummaryReport, error) {
-	client := newOpenAIClient(apiKey, baseURL)
-	messages := buildChatRoomSummaryAIMessages(chatRoomName, strings.Join(content, "\n"))
-
-	report, err := requestChatRoomSummaryReport(ctx, &client, summaryModel, messages, true)
-	if err == nil {
-		return report, nil
+func (s *ChatRoomService) generateChatRoomSummaryReport(ctx context.Context, group *model.CodexRMGroup, chatRoomName string, content []string) (*chatRoomSummaryReport, error) {
+	instructions, transcript := chatRoomSummaryPrompt(chatRoomName, strings.Join(content, "\n"))
+	result, err := CodexRM().runTask(ctx, map[string]any{"kind": "summary", "groupId": group.GroupID}, instructions, transcript, nil)
+	if err != nil {
+		return nil, err
 	}
-
-	log.Printf("群聊记录结构化总结失败，尝试降级为普通 JSON 输出: %v", err)
-	fallbackReport, fallbackErr := requestChatRoomSummaryReport(ctx, &client, summaryModel, messages, false)
-	if fallbackErr != nil {
-		return nil, fmt.Errorf("结构化总结失败: %w; 降级总结失败: %v", err, fallbackErr)
+	var report chatRoomSummaryReport
+	if err := json.Unmarshal([]byte(cleanJSONContent(result)), &report); err != nil {
+		return nil, fmt.Errorf("解析 Codex 群聊总结失败: %w", err)
 	}
-	return fallbackReport, nil
+	return normalizeChatRoomSummaryReport(&report), nil
 }
 
-func buildChatRoomSummaryAIMessages(chatRoomName, transcript string) []openai.ChatCompletionMessageParamUnion {
+func chatRoomSummaryPrompt(chatRoomName, transcript string) (string, string) {
 	prompt := `你是一个中文微信群聊总结助手。请从群聊记录中提取今日群聊报告，并且只返回一个严格 JSON 对象，不要返回 Markdown，不要使用代码块。
 
 每一行代表一个人的发言，格式为：[time] {"nickname": "content"}--end--
@@ -110,78 +103,7 @@ JSON 字段要求：
 
 总结结果需要适合同时渲染为文本消息和图片海报。输出必须是合法 JSON。`
 
-	msg := fmt.Sprintf("群名称: %s\n聊天记录如下:\n%s", chatRoomName, transcript)
-	return []openai.ChatCompletionMessageParamUnion{
-		openai.SystemMessage(prompt),
-		openai.UserMessage(msg),
-	}
-}
-
-func requestChatRoomSummaryReport(ctx context.Context, client *openai.Client, summaryModel string, messages []openai.ChatCompletionMessageParamUnion, withSchema bool) (*chatRoomSummaryReport, error) {
-	req := openai.ChatCompletionNewParams{
-		Model:    summaryModel,
-		Messages: messages,
-	}
-	if withSchema {
-		req.ResponseFormat = openai.ChatCompletionNewParamsResponseFormatUnion{
-			OfJSONSchema: &openai.ResponseFormatJSONSchemaParam{
-				JSONSchema: openai.ResponseFormatJSONSchemaJSONSchemaParam{
-					Name:        "chat_room_summary_report",
-					Description: openai.String("微信群聊总结报告，用于同时渲染文本总结和图片海报。"),
-					Strict:      openai.Bool(false),
-					Schema:      chatRoomSummarySchema(),
-				},
-			},
-		}
-	}
-
-	msg, err := streamChatCompletionMessage(ctx, client, req)
-	if err != nil {
-		return nil, err
-	}
-
-	var report chatRoomSummaryReport
-	if err := json.Unmarshal([]byte(cleanJSONContent(msg.Content)), &report); err != nil {
-		return nil, fmt.Errorf("解析群聊总结 JSON 失败: %w", err)
-	}
-	return normalizeChatRoomSummaryReport(&report), nil
-}
-
-func chatRoomSummarySchema() map[string]any {
-	topic := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"title":        map[string]any{"type": "string", "description": "话题名，50 字以内，不带序号和火焰符号。"},
-			"heat":         map[string]any{"type": "integer", "minimum": 1, "maximum": 5},
-			"participants": map[string]any{"type": "array", "maxItems": 5, "items": map[string]any{"type": "string"}},
-			"start_time":   map[string]any{"type": "string", "description": "开始时间，格式 HH:MM。"},
-			"end_time":     map[string]any{"type": "string", "description": "结束时间，格式 HH:MM。"},
-			"process":      map[string]any{"type": "string", "description": "话题过程，50 到 200 字。"},
-			"comment":      map[string]any{"type": "string", "description": "简短评价，50 字以下。"},
-		},
-		"required":             []string{"title", "heat", "participants", "start_time", "end_time", "process", "comment"},
-		"additionalProperties": false,
-	}
-	resource := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"title":       map[string]any{"type": "string"},
-			"url":         map[string]any{"type": "string"},
-			"description": map[string]any{"type": "string"},
-		},
-		"required":             []string{"title", "url", "description"},
-		"additionalProperties": false,
-	}
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"overall":   map[string]any{"type": "string"},
-			"topics":    map[string]any{"type": "array", "maxItems": 10, "items": topic},
-			"resources": map[string]any{"type": "array", "items": resource},
-		},
-		"required":             []string{"overall", "topics", "resources"},
-		"additionalProperties": false,
-	}
+	return prompt, fmt.Sprintf("群名称: %s\n聊天记录如下:\n%s", chatRoomName, transcript)
 }
 
 func normalizeChatRoomSummaryReport(report *chatRoomSummaryReport) *chatRoomSummaryReport {

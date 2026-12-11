@@ -13,11 +13,11 @@ import (
 	"time"
 	"wechat-robot-client/interface/ai"
 	"wechat-robot-client/model"
+	"wechat-robot-client/pkg/codexrm"
 	"wechat-robot-client/repository"
 	"wechat-robot-client/utils"
 	"wechat-robot-client/vars"
 
-	"github.com/openai/openai-go/v3"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -103,7 +103,13 @@ func (s *MemoryService) NotifyMessage(ctx context.Context, message *model.Messag
 	if message == nil || message.Type != model.MsgTypeText || strings.TrimSpace(message.Content) == "" {
 		return
 	}
-	if !s.enabled() || vars.RobotRuntime.RobotCode == "" {
+	if !message.IsChatRoom && (message.MessageSource == model.CommandReplySource ||
+		(message.SenderWxID == message.FromWxID && codexrm.IsSlashCommand(message.Content))) {
+		return
+	}
+	settings, err := CodexRM().repo().Settings()
+	if err != nil || settings == nil || !settings.Enabled || settings.ClientToken == "" ||
+		!s.enabled() || vars.RobotRuntime == nil || vars.RobotRuntime.RobotCode == "" {
 		return
 	}
 
@@ -129,7 +135,7 @@ func (s *MemoryService) enabled() bool {
 	if settings.MemoryEnabled != nil && !*settings.MemoryEnabled {
 		return false
 	}
-	return settings.ChatBaseURL != "" && settings.ChatAPIKey != "" && settings.ChatModel != "" && s.vectorStore != nil
+	return s.vectorStore != nil
 }
 
 func (s *MemoryService) shouldDiscardMemoryMessage(state *model.MemoryExtractionState, messageID int64) bool {
@@ -300,11 +306,7 @@ func (s *MemoryService) getChatRoomMemoryExtractionBlacklist(chatRoomID string) 
 }
 
 func (s *MemoryService) extractAndStore(ctx context.Context, messages []*model.Message, isChatRoom bool, chatRoomID, contactWxID string) error {
-	settings, err := s.gsRepo.GetGlobalSettings()
-	if err != nil {
-		return err
-	}
-	if settings == nil || settings.ChatBaseURL == "" || settings.ChatAPIKey == "" || settings.ChatModel == "" {
+	if !s.enabled() {
 		return nil
 	}
 
@@ -312,7 +314,7 @@ func (s *MemoryService) extractAndStore(ctx context.Context, messages []*model.M
 	if transcript == "" {
 		return nil
 	}
-	result, err := s.extractMemoriesWithAI(ctx, settings, transcript, isChatRoom, chatRoomID, contactWxID)
+	result, err := s.extractMemoriesWithCodex(ctx, transcript, isChatRoom, chatRoomID, contactWxID)
 	if err != nil {
 		return err
 	}
@@ -429,7 +431,7 @@ func (n mentionNormalizer) Normalize(content string) (string, []string) {
 	return result, mentionedWxIDs
 }
 
-func (s *MemoryService) extractMemoriesWithAI(ctx context.Context, settings *model.GlobalSettings, transcript string, isChatRoom bool, chatRoomID, contactWxID string) (*memoryExtractionResult, error) {
+func (s *MemoryService) extractMemoriesWithCodex(ctx context.Context, transcript string, isChatRoom bool, chatRoomID, contactWxID string) (*memoryExtractionResult, error) {
 	scene := "私聊"
 	scopeRule := fmt.Sprintf("只能产生 scope=friend 的记忆，contact_wxid 必须是 %s，chat_room_id 必须为空。", contactWxID)
 	if isChatRoom {
@@ -451,29 +453,17 @@ func (s *MemoryService) extractMemoriesWithAI(ctx context.Context, settings *mod
 `, scene, scopeRule)
 
 	userPrompt := "聊天窗口如下：\n" + transcript
-	client := newOpenAIClient(settings.ChatAPIKey, settings.ChatBaseURL)
-	msg, err := streamChatCompletionMessage(ctx, &client, openai.ChatCompletionNewParams{
-		Model: settings.ChatModel,
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.SystemMessage(systemPrompt),
-			openai.UserMessage(userPrompt),
-		},
-		ResponseFormat: openai.ChatCompletionNewParamsResponseFormatUnion{
-			OfJSONSchema: &openai.ResponseFormatJSONSchemaParam{
-				JSONSchema: openai.ResponseFormatJSONSchemaJSONSchemaParam{
-					Name:        "wechat_memory_extraction",
-					Description: openai.String("微信聊天长期记忆、群成员画像和群成员关系抽取结果。"),
-					Strict:      openai.Bool(false),
-					Schema:      memoryExtractionSchema(),
-				},
-			},
-		},
-	})
+	schema, err := json.Marshal(memoryExtractionSchema())
+	if err != nil {
+		return nil, err
+	}
+	scope := map[string]any{"kind": "memory", "wxId": contactWxID, "groupId": chatRoomID}
+	resultText, err := CodexRM().runTask(ctx, scope, systemPrompt+"\nJSON 结构：\n"+string(schema), userPrompt, nil)
 	if err != nil {
 		return nil, err
 	}
 	var result memoryExtractionResult
-	if err := json.Unmarshal([]byte(cleanJSONContent(msg.Content)), &result); err != nil {
+	if err := json.Unmarshal([]byte(cleanJSONContent(resultText)), &result); err != nil {
 		return nil, err
 	}
 	return &result, nil

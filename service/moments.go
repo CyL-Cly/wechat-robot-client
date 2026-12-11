@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -63,44 +62,6 @@ func (s *MomentsService) SyncMomentStart() {
 			s.SyncMoments()
 		}
 	}
-}
-
-func (s *MomentsService) UnderstandImage(media []robot.Media, aiMomentService *AIMomentService, momentSettings *model.MomentSettings) (string, error) {
-	var images []string
-	for _, media := range media {
-		if media.URL.Value != "" {
-			images = append(images, media.URL.Value)
-		}
-	}
-	if len(images) == 0 {
-		return "", errors.New("提取图片数量为 0")
-	}
-	imageDesc, err := aiMomentService.UnderstandImage(images, *momentSettings)
-	if err != nil {
-		return "", err
-	}
-	if imageDesc.Content == "" {
-		return "", errors.New("解读图片内容为空")
-	}
-	return imageDesc.Content, nil
-}
-
-func (s *MomentsService) UnderstandVideo(media []robot.Media, aiMomentService *AIMomentService, momentSettings *model.MomentSettings) (string, error) {
-	var videoUrl string
-	if len(media) > 0 && media[0].Type == 6 {
-		videoUrl = media[0].URL.Value
-	}
-	if videoUrl == "" {
-		return "", errors.New("视频链接提取失败")
-	}
-	videoDesc, err := aiMomentService.UnderstandVideo(videoUrl, *momentSettings)
-	if err != nil {
-		return "", err
-	}
-	if videoDesc.Content == "" {
-		return "", errors.New("解读视频内容为空")
-	}
-	return videoDesc.Content, nil
 }
 
 func (s *MomentsService) SyncMoments() {
@@ -180,7 +141,6 @@ func (s *MomentsService) SyncMoments() {
 	}
 
 	now := time.Now().Unix()
-	aiMomentService := NewAIMomentService(s.ctx)
 
 	for _, momentMsg := range syncResp.AddSnsBuffer {
 		var timelineObject robot.TimelineObject
@@ -211,59 +171,32 @@ func (s *MomentsService) SyncMoments() {
 				continue
 			}
 		}
-		if timelineObject.ContentDesc == "" {
-			// 图文
-			if timelineObject.ContentObject.ContentStyle == 1 {
-				imageDesc, err := s.UnderstandImage(timelineObject.ContentObject.MediaList.Media, aiMomentService, momentSettings)
-				if err != nil {
-					log.Println("朋友圈文本为空，解读图片内容失败: " + err.Error())
-					continue
-				}
-				timelineObject.ContentDesc = imageDesc
-			}
-			// 视频
-			if timelineObject.ContentObject.ContentStyle == 15 {
-				videoDesc, err := s.UnderstandVideo(timelineObject.ContentObject.MediaList.Media, aiMomentService, momentSettings)
-				if err != nil {
-					log.Println("朋友圈文本为空，解读视频内容失败: " + err.Error())
-					continue
-				}
-				timelineObject.ContentDesc = videoDesc
-			}
-		} else {
-			// 图文
-			if timelineObject.ContentObject.ContentStyle == 1 {
-				imageDesc, err := s.UnderstandImage(timelineObject.ContentObject.MediaList.Media, aiMomentService, momentSettings)
-				if err != nil {
-					log.Println("朋友圈文本非空，解读图片内容失败: " + err.Error())
-				}
-				if imageDesc != "" {
-					timelineObject.ContentDesc += "\n\n图片内容: \n\n" + imageDesc
-				}
-			}
-			// 视频
-			if timelineObject.ContentObject.ContentStyle == 15 {
-				videoDesc, err := s.UnderstandVideo(timelineObject.ContentObject.MediaList.Media, aiMomentService, momentSettings)
-				if err != nil {
-					log.Println("朋友圈文本非空，解读视频内容失败: " + err.Error())
-				}
-				if videoDesc != "" {
-					timelineObject.ContentDesc += "\n\n视频内容: \n\n" + videoDesc
-				}
-			}
-		}
-		// 判断朋友圈是否适合点赞/评论
-		momentMood := aiMomentService.GetMomentMood(timelineObject.ContentDesc, *momentSettings)
-		if momentMood == nil {
-			log.Println("获取朋友圈心情失败")
+		if (momentSettings.AutoLike == nil || !*momentSettings.AutoLike) &&
+			(momentSettings.AutoComment == nil || !*momentSettings.AutoComment) {
 			continue
 		}
-		if momentMood.Comment == "no" {
-			log.Printf("%s: 朋友圈不适合评论，跳过", timelineObject.ContentDesc)
+		if !replyAllowed(timelineObject.Username) {
+			continue
+		}
+		aiMomentService := &AIMomentService{ctx: s.ctx, author: timelineObject.Username}
+		style := timelineObject.ContentObject.ContentStyle
+		if style == 1 || style == 15 {
+			description, err := aiMomentService.describe(timelineObject.ContentObject.MediaList.Media, style == 15)
+			if err != nil {
+				log.Printf("Codex 读取朋友圈媒体失败: %v", err)
+			} else {
+				timelineObject.ContentDesc += "\n" + description
+			}
+		}
+		if strings.TrimSpace(timelineObject.ContentDesc) == "" {
+			continue
+		}
+		momentMood := aiMomentService.GetMomentMood(timelineObject.ContentDesc)
+		if momentMood == nil {
 			continue
 		}
 		// 自动点赞
-		if momentSettings.AutoLike != nil && *momentSettings.AutoLike {
+		if momentMood.Like == "yes" && momentSettings.AutoLike != nil && *momentSettings.AutoLike {
 			_, err := vars.RobotRuntime.FriendCircleComment(robot.FriendCircleCommentRequest{
 				Id:   strconv.FormatUint(timelineObject.ID, 10),
 				Type: 1,
@@ -273,7 +206,7 @@ func (s *MomentsService) SyncMoments() {
 			}
 		}
 		// 自动评论
-		if momentSettings.AutoComment != nil && *momentSettings.AutoComment {
+		if momentMood.Comment == "yes" && momentSettings.AutoComment != nil && *momentSettings.AutoComment {
 			// 判断下这个好友今天的朋友圈是否已经评论过了，每人每天只能被评论一次
 			commented, err := s.momentCommentRepo.IsTodayHasCommented(timelineObject.Username)
 			if err != nil {
@@ -290,7 +223,7 @@ func (s *MomentsService) SyncMoments() {
 				log.Println("获取朋友圈评论内容失败: ", err)
 				continue
 			}
-			if commentContent.Content == "" {
+			if commentContent == "" {
 				log.Println("获取朋友圈评论内容为空，跳过")
 				continue
 			}
@@ -298,7 +231,7 @@ func (s *MomentsService) SyncMoments() {
 			newComment := model.MomentComment{
 				WechatID:  timelineObject.Username,
 				MomentID:  timelineObject.ID,
-				Comment:   commentContent.Content,
+				Comment:   commentContent,
 				CreatedAt: now,
 				UpdatedAt: now,
 			}
@@ -310,7 +243,7 @@ func (s *MomentsService) SyncMoments() {
 			_, err = vars.RobotRuntime.FriendCircleComment(robot.FriendCircleCommentRequest{
 				Id:      strconv.FormatUint(timelineObject.ID, 10),
 				Type:    2,
-				Content: commentContent.Content,
+				Content: commentContent,
 			})
 			if err != nil {
 				log.Println("自动评论朋友圈失败: ", err)

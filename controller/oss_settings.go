@@ -39,3 +39,13 @@ func (s *OSSSettings) SaveOSSSettings(c *gin.Context) {
 	}
 	resp.ToResponse(nil)
 }
+
+func (s *OSSSettings) ProbeOSS(c *gin.Context) {
+	response := appx.NewResponse(c)
+	provider, err := service.NewOSSSettingService(c.Request.Context()).ProbeOSS()
+	if err != nil {
+		response.ToErrorResponse(err)
+		return
+	}
+	response.ToResponse(map[string]any{"ok": true, "provider": provider})
+}

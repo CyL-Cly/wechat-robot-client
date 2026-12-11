@@ -14,5 +14,6 @@ func InitAgent() error {
 	if err != nil {
 		return err
 	}
+	service.CodexRM().Start()
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"wechat-robot-client/interface/ai"
 	"wechat-robot-client/pkg/robotctx"
+	"wechat-robot-client/pkg/wxhistory"
 )
 
 type OpenAITool interface {
@@ -37,6 +38,7 @@ func (m *OpenAIToolsManager) Initialize() error {
 	m.tools["search_document"] = NewSearchKnowledgeTool(m.KnowledgeService)
 	m.tools["search_chat_room_memory"] = NewSearchChatRoomMemoryTool(m.db)
 	m.tools["search_memory"] = NewSearchMemoryTool()
+	m.tools[wxhistory.Name] = groupHistoryTool{db: m.db}
 	return nil
 }
 

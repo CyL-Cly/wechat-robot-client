@@ -36,6 +36,7 @@ const (
 )
 
 type GlobalSettings struct {
+	GroupNoticeOptions        `gorm:"embedded"`
 	ID                        int64               `gorm:"column:id;primaryKey;autoIncrement;comment:公共配置表主键ID" json:"id"`
 	ChatAIEnabled             *bool               `gorm:"column:chat_ai_enabled;default:false;comment:是否启用AI聊天功能" json:"chat_ai_enabled"`
 	ChatAITrigger             *string             `gorm:"column:chat_ai_trigger;type:varchar(20);default:'';comment:触发聊天AI的关键词" json:"chat_ai_trigger"`

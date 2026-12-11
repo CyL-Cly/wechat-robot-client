@@ -31,6 +31,7 @@ var knowledgeCategoryCtl *controller.KnowledgeCategory
 var systemPromptCtl *controller.SystemPrompt
 var officialAccountCtx *controller.OfficialAccount
 var wxAppCtl *controller.WXApp
+var codexRMCtl *controller.CodexRM
 
 func initController() {
 	chatHistoryCtl = controller.NewChatHistoryController()
@@ -57,6 +58,7 @@ func initController() {
 	systemPromptCtl = controller.NewSystemPromptController()
 	officialAccountCtx = controller.NewOfficialAccountController()
 	wxAppCtl = controller.NewWXAppController()
+	codexRMCtl = controller.NewCodexRMController()
 }
 
 func RegisterRouter(r *gin.Engine) error {
@@ -148,6 +150,7 @@ func RegisterRouter(r *gin.Engine) error {
 	// OSS 设置相关接口
 	api.GET("/robot/oss-settings", ossSettingsCtl.GetOSSSettings)
 	api.POST("/robot/oss-settings", ossSettingsCtl.SaveOSSSettings)
+	api.POST("/robot/oss-settings/test", ossSettingsCtl.ProbeOSS)
 
 	// MCP 协议相关接口
 	api.GET("/robot/mcp/server", mcpServerCtl.GetMCPServer)
@@ -214,6 +217,20 @@ func RegisterRouter(r *gin.Engine) error {
 	api.POST("/robot/global-settings", globalSettingsCtl.SaveGlobalSettings)
 	api.GET("/robot/friend-settings", friendSettingsCtl.GetFriendSettings)
 	api.POST("/robot/friend-settings", friendSettingsCtl.SaveFriendSettings)
+	api.GET("/robot/codexrm/groups", codexRMCtl.Groups)
+	api.GET("/robot/codexrm/group", codexRMCtl.Group)
+	api.POST("/robot/codexrm/group", codexRMCtl.SaveGroup)
+	api.GET("/robot/codexrm/capabilities", codexRMCtl.Capabilities)
+	api.GET("/robot/codexrm/settings", codexRMCtl.GetSettings)
+	api.POST("/robot/codexrm/settings", codexRMCtl.SaveSettings)
+	api.POST("/robot/codexrm/pair", codexRMCtl.Pair)
+	api.POST("/robot/codexrm/revoke", codexRMCtl.Revoke)
+	api.GET("/robot/codexrm/commands", codexRMCtl.Commands)
+	api.POST("/robot/codexrm/commands", codexRMCtl.SaveCommand)
+	api.POST("/robot/codexrm/commands/enabled", codexRMCtl.SetCommandEnabled)
+	api.POST("/robot/codexrm/commands/users", codexRMCtl.SetCommandUsers)
+	api.GET("/robot/codexrm/access", codexRMCtl.GetAccess)
+	api.POST("/robot/codexrm/access", codexRMCtl.SaveAccess)
 	api.GET("/robot/chat-room-settings", chatRoomSettingsCtl.GetChatRoomSettings)
 	api.POST("/robot/chat-room-settings", chatRoomSettingsCtl.SaveChatRoomSettings)
 

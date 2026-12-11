@@ -293,9 +293,34 @@ func (p *AIChatPlugin) Run(ctx *plugin.MessageContext) {
 		ctx.MessageService.SendTextMessage(ctx.Message.FromWxID, err.Error())
 		return
 	}
+	if !ctx.Message.IsChatRoom && ctx.Message.Type == model.MsgTypeImage {
+		url, err := service.AIChatImageDataURL(*ctx.Message)
+		if err != nil {
+			p.SendMessage(ctx, err.Error())
+			return
+		}
+		aiMessages = append(aiMessages, openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
+			openai.TextContentPart("请描述这张图片，并结合当前对话回答。"),
+			{OfImageURL: &openai.ChatCompletionContentPartImageParam{
+				ImageURL: openai.ChatCompletionContentPartImageImageURLParam{URL: url},
+			}},
+		}))
+	}
 	if ctx.Message.IsChatRoom {
 		for index := range aiMessages {
 			p.trimAITriggerFromChatMessage(&aiMessages[index], aiTriggerWord)
+		}
+		if history, images := service.GroupHistoryContext(ctx.Context, ctx.Message.FromWxID, ctx.Message.ID, 0, 6<<20); history != "" {
+			parts := []openai.ChatCompletionContentPartUnionParam{openai.TextContentPart(history)}
+			for _, url := range images {
+				parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: url}))
+			}
+			// The group transcript already includes the prior user and bot messages.
+			current := openai.UserMessage(p.trimAITriggerFromText(ctx.MessageContent, aiTriggerWord))
+			if ctx.ReferMessage != nil && len(aiMessages) > 0 {
+				current = aiMessages[len(aiMessages)-1]
+			}
+			aiMessages = []openai.ChatCompletionMessageParamUnion{openai.UserMessage(parts), current}
 		}
 	}
 	aiChatService := service.NewAIChatService(ctx.Context, ctx.Settings)

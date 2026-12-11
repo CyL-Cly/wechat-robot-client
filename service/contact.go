@@ -235,8 +235,13 @@ func (s *ContactService) SyncContact(syncChatRoomMember bool) error {
 	// 同步群成员
 	cmService := NewChatRoomService(s.ctx)
 	if syncChatRoomMember {
-		for _, chatRoomContact := range recentChatRoomContacts {
-			cmService.SyncChatRoomMember(chatRoomContact.WechatID)
+		for _, contactID := range contactIds {
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
+			}
+			if strings.HasSuffix(contactID, "@chatroom") {
+				cmService.SyncChatRoomMember(contactID)
+			}
 		}
 	}
 	err = s.SyncContactByContactIDs(contactIds)

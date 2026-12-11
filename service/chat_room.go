@@ -215,19 +215,8 @@ func (s *ChatRoomService) SyncChatRoomMember(chatRoomID string) {
 			if leaveChatRoomConfig == nil || leaveChatRoomConfig.LeaveChatRoomAlertEnabled == nil || !*leaveChatRoomConfig.LeaveChatRoomAlertEnabled {
 				return
 			}
-			if strings.TrimSpace(leaveChatRoomConfig.LeaveChatRoomAlertText) == "" {
-				return
-			}
-			if len(leavedMembers) <= 10 {
-				NewMessageService(s.ctx).SendTextMessage(
-					chatRoomID,
-					strings.Replace(leaveChatRoomConfig.LeaveChatRoomAlertText, "{placeholder}", strings.Join(leavedMembers, "、"), 1),
-				)
-			} else {
-				NewMessageService(s.ctx).SendTextMessage(
-					chatRoomID,
-					strings.Replace(leaveChatRoomConfig.LeaveChatRoomAlertText, "{placeholder}", fmt.Sprintf("%s等%d位", leavedMembers[0], len(leavedMembers)), 1),
-				)
+			if err := NewMessageService(s.ctx).sendGroupDeparture(chatRoomID, leaveChatRoomConfig, leavedMembers); err != nil {
+				log.Printf("发送群[%s]退群提醒失败: %v", chatRoomID, err)
 			}
 		}
 	}
@@ -596,6 +585,13 @@ func (s *ChatRoomService) GetChatRoomSummary(chatRoomID string) (dto.ChatRoomSum
 }
 
 func (s *ChatRoomService) ChatRoomAISummaryByChatRoomID(globalSettings *model.GlobalSettings, setting *model.ChatRoomSettings, startTime, endTime int64) error {
+	group, err := CodexRM().Group(setting.ChatRoomID)
+	if err != nil {
+		return err
+	}
+	if !groupReplyAllowed(setting.ChatRoomID) {
+		return nil
+	}
 	msgService := NewMessageService(context.Background())
 	chatRoomName := setting.ChatRoomID
 	chatRoom, err := s.ctRepo.GetByWechatID(setting.ChatRoomID)
@@ -627,20 +623,11 @@ func (s *ChatRoomService) ChatRoomAISummaryByChatRoomID(globalSettings *model.Gl
 		content = append(content, fmt.Sprintf(`[%s] {"%s": "%s"}--end--`, timeStr, message.Nickname, strings.ReplaceAll(message.Message, "\n", "。。")))
 	}
 
-	// 默认使用AI回复
-	aiApiKey := globalSettings.ChatAPIKey
-	if setting.ChatAPIKey != nil && *setting.ChatAPIKey != "" {
-		aiApiKey = *setting.ChatAPIKey
+	summaryModel := group.Model
+	if summaryModel == "" {
+		summaryModel = "Codex"
 	}
-	aiApiBaseURL := strings.TrimRight(globalSettings.ChatBaseURL, "/")
-	if setting.ChatBaseURL != nil && *setting.ChatBaseURL != "" {
-		aiApiBaseURL = strings.TrimRight(*setting.ChatBaseURL, "/")
-	}
-	summaryModel := globalSettings.ChatRoomSummaryModel
-	if setting.ChatRoomSummaryModel != nil && *setting.ChatRoomSummaryModel != "" {
-		summaryModel = *setting.ChatRoomSummaryModel
-	}
-	report, err := s.generateChatRoomSummaryReport(context.Background(), aiApiKey, aiApiBaseURL, summaryModel, chatRoomName, content)
+	report, err := s.generateChatRoomSummaryReport(s.ctx, group, chatRoomName, content)
 	if err != nil {
 		log.Printf("群聊记录总结失败: %v", err.Error())
 		msgService.SendTextMessage(setting.ChatRoomID, "#昨日消息总结\n\n群聊消息总结失败，错误信息: "+err.Error())
@@ -651,6 +638,10 @@ func (s *ChatRoomService) ChatRoomAISummaryByChatRoomID(globalSettings *model.Gl
 	if report == nil || (report.Overall == "" && len(report.Topics) == 0) {
 		msgService.SendTextMessage(setting.ChatRoomID, "#昨日消息总结\n\n群聊消息总结失败，AI返回结果为空")
 		return nil
+	}
+	current, err := NewChatRoomSettingsService(s.ctx).GetChatRoomSettings(group.GroupID)
+	if err != nil || current == nil || current.ChatRoomSummaryEnabled == nil || !*current.ChatRoomSummaryEnabled {
+		return err
 	}
 	mode := globalSettings.ChatRoomSummaryMode
 	if setting.ChatRoomSummaryMode != nil && *setting.ChatRoomSummaryMode != "" {
@@ -689,8 +680,8 @@ func (s *ChatRoomService) ChatRoomAISummary() error {
 		return err
 	}
 
-	if globalSettings == nil || globalSettings.ChatAIEnabled == nil || !*globalSettings.ChatAIEnabled || globalSettings.ChatAPIKey == "" || globalSettings.ChatBaseURL == "" {
-		log.Printf("全局设置未开启AI，跳过群聊总结")
+	if globalSettings == nil || globalSettings.ChatRoomSummaryEnabled == nil || !*globalSettings.ChatRoomSummaryEnabled {
+		log.Printf("全局设置未开启群聊总结")
 		return nil
 	}
 
@@ -701,7 +692,7 @@ func (s *ChatRoomService) ChatRoomAISummary() error {
 
 	for _, setting := range settings {
 		if setting == nil || setting.ChatRoomSummaryEnabled == nil || !*setting.ChatRoomSummaryEnabled {
-			log.Printf("群聊 %s 的 AI 总结模型未配置，跳过处理\n", setting.ChatRoomID)
+			log.Printf("群聊 %s 未启用群聊总结，跳过处理\n", setting.ChatRoomID)
 			continue
 		}
 		err := s.ChatRoomAISummaryByChatRoomID(globalSettings, setting, yesterdayStartTimestamp, todayStartTimestamp)

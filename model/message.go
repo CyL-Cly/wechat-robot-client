@@ -77,6 +77,9 @@ type Message struct {
 	SenderAvatar   string `gorm:"->;<-:false" json:"sender_avatar"`
 }
 
+// CommandReplySource identifies command replies written to chat history by wxbot.
+const CommandReplySource = "wxbot:command-reply"
+
 // TableName 指定表名
 func (Message) TableName() string {
 	return "messages"
