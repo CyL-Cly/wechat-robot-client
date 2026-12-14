@@ -84,3 +84,15 @@ const CommandReplySource = "wxbot:command-reply"
 func (Message) TableName() string {
 	return "messages"
 }
+
+// MessageReceipt 在机器人实例作用域内为回调消息提供原子排重。
+type MessageReceipt struct {
+	ID        int64  `gorm:"column:id;primaryKey" json:"id"`
+	RobotCode string `gorm:"column:robot_code;type:varchar(64);not null;default:'';uniqueIndex:idx_message_receipt_scope,priority:1" json:"robot_code"`
+	MsgID     int64  `gorm:"column:msg_id;not null;uniqueIndex:idx_message_receipt_scope,priority:2" json:"msg_id"`
+	CreatedAt int64  `gorm:"column:created_at;not null" json:"created_at"`
+}
+
+func (MessageReceipt) TableName() string {
+	return "message_receipts"
+}

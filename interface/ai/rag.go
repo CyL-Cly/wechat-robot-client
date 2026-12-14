@@ -42,4 +42,5 @@ type ImageKnowledgeService interface {
 type MemoryService interface {
 	NotifyMessage(ctx context.Context, message *model.Message)
 	BuildPromptContext(ctx context.Context, query, fromWxID, senderWxID string, isChatRoom bool) string
+	ReindexAll(ctx context.Context) error
 }

@@ -179,7 +179,7 @@ func (r *Robot) DetectImageType(data []byte) (string, string) {
 		return "image/png", ".png"
 	case bytes.HasPrefix(data, []byte{0x47, 0x49, 0x46, 0x38}):
 		return "image/gif", ".gif"
-	case bytes.HasPrefix(data, []byte{0x52, 0x49, 0x46, 0x46}) && bytes.Equal(data[8:12], []byte{0x57, 0x45, 0x42, 0x50}):
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte{0x52, 0x49, 0x46, 0x46}) && bytes.Equal(data[8:12], []byte{0x57, 0x45, 0x42, 0x50}):
 		return "image/webp", ".webp"
 	case bytes.HasPrefix(data, []byte{0x42, 0x4D}):
 		return "image/bmp", ".bmp"
@@ -832,6 +832,22 @@ func (r *Robot) MsgSendVideoFromLocal(toWxID, tempFilePath string) (videoMessage
 	return videoMessage, nil
 }
 
+func voiceConversionRequired(voiceExt string, duration float64) bool {
+	ext := strings.ToLower(voiceExt)
+	return ext == ".mp3" || ext == ".wav" || duration > 59
+}
+
+func (r *Robot) voiceTargetSampleRate(sampleRate int) (int, error) {
+	if sampleRate <= 0 {
+		return 0, fmt.Errorf("无效的音频采样率: %d", sampleRate)
+	}
+	targetRate := r.GetClosestSampleRate(sampleRate)
+	if targetRate <= 0 {
+		return 0, fmt.Errorf("无效的目标音频采样率: %d", targetRate)
+	}
+	return targetRate, nil
+}
+
 func (r *Robot) GetClosestSampleRate(frameRate int) int {
 	supported := []int{8000, 12000, 16000, 24000}
 	closestRate := supported[0]
@@ -897,8 +913,9 @@ func (r *Robot) MsgSendVoice(toWxID string, voice []byte, voiceExt string) (voic
 		voiceTime = 59000
 	}
 
+	needsConversion := voiceConversionRequired(voiceExt, duration)
 	var targetRate int
-	if strings.ToLower(voiceExt) == ".mp3" || strings.ToLower(voiceExt) == ".wav" {
+	if needsConversion {
 		cmd = exec.Command("ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "default=noprint_wrappers=1:nokey=1", inFile.Name())
 		output, err = cmd.Output()
 		if err != nil {
@@ -912,9 +929,13 @@ func (r *Robot) MsgSendVoice(toWxID string, voice []byte, voiceExt string) (voic
 			err = fmt.Errorf("解析音频采样率失败: %w", err)
 			return
 		}
+		targetRate, err = r.voiceTargetSampleRate(sampleRate)
+		if err != nil {
+			return
+		}
+	}
 
-		targetRate = r.GetClosestSampleRate(sampleRate)
-
+	if strings.ToLower(voiceExt) == ".mp3" || strings.ToLower(voiceExt) == ".wav" {
 		args := []string{
 			"-i", inFile.Name(),
 			"-ac", "1",
@@ -948,7 +969,7 @@ func (r *Robot) MsgSendVoice(toWxID string, voice []byte, voiceExt string) (voic
 	}
 
 	var processedVoice []byte
-	if len(truncateOption) > 0 || (strings.ToLower(voiceExt) == ".mp3" || strings.ToLower(voiceExt) == ".wav") {
+	if needsConversion {
 		// 需要转换成 silk 格式
 		var pcmFile *os.File
 		pcmFile, err = os.CreateTemp("", "voice_pcm_*.pcm")

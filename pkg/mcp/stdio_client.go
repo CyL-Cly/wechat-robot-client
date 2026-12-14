@@ -3,9 +3,13 @@ package mcp
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -24,6 +28,52 @@ type StdioClient struct {
 
 func NewStdioClient(config *model.MCPServer) *StdioClient {
 	return &StdioClient{BaseClient: NewBaseClient(config)}
+}
+
+func buildStdioEnvironment(config *model.MCPServer) ([]string, error) {
+	customEnv, err := config.GetEnv()
+	if err != nil {
+		return nil, fmt.Errorf("解析 Stdio MCP 环境变量失败: %w", err)
+	}
+
+	keys := make([]string, 0, len(os.Environ())+len(customEnv))
+	values := make(map[string]string, len(os.Environ())+len(customEnv))
+	canonicalKeys := make(map[string]string, len(os.Environ())+len(customEnv))
+	canonical := func(key string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(key)
+		}
+		return key
+	}
+	set := func(key, value string) {
+		canonicalKey := canonical(key)
+		if existingKey, ok := canonicalKeys[canonicalKey]; ok {
+			values[existingKey] = value
+			return
+		}
+		canonicalKeys[canonicalKey] = key
+		keys = append(keys, key)
+		values[key] = value
+	}
+	for _, entry := range os.Environ() {
+		if key, value, ok := strings.Cut(entry, "="); ok {
+			set(key, value)
+		}
+	}
+	customKeys := make([]string, 0, len(customEnv))
+	for key := range customEnv {
+		customKeys = append(customKeys, key)
+	}
+	sort.Strings(customKeys)
+	for _, key := range customKeys {
+		set(key, customEnv[key])
+	}
+
+	envList := make([]string, 0, len(keys))
+	for _, key := range keys {
+		envList = append(envList, key+"="+values[key])
+	}
+	return envList, nil
 }
 
 func (c *StdioClient) Connect(ctx context.Context) error {
@@ -54,14 +104,10 @@ func (c *StdioClient) Connect(ctx context.Context) error {
 		}()
 	}
 
-	// 追加自定义环境变量
-	var envList []string
-	if env, err := c.config.GetEnv(); err == nil && len(env) > 0 {
-		for k, v := range env {
-			envList = append(envList, k+"="+v)
-		}
+	envList, err := buildStdioEnvironment(c.config)
+	if err != nil {
+		return err
 	}
-
 	cmd.Env = envList
 
 	stdinPipe, err := cmd.StdinPipe()

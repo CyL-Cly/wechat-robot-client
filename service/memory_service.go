@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -28,9 +29,15 @@ const (
 	memoryExtractionMessageLimit = 300
 )
 
+type memoryVectorStore interface {
+	IndexMemory(ctx context.Context, robotCode string, memoryID int64, vectorID, scope, category, content, contactWxID, chatRoomID, participants string, updatedAt int64) (string, error)
+	EmbedMemoryQuery(ctx context.Context, query string) ([]float32, error)
+	SearchMemoriesByVector(ctx context.Context, robotCode string, vector []float32, wxID, chatRoomID string, topK int) ([]ai.VectorSearchResult, error)
+}
+
 type MemoryService struct {
 	db          *gorm.DB
-	vectorStore *VectorStoreService
+	vectorStore memoryVectorStore
 	memoryRepo  *repository.Memory
 	msgRepo     *repository.Message
 	contactRepo *repository.Contact
@@ -624,6 +631,31 @@ func (s *MemoryService) indexMemory(ctx context.Context, memory *model.Memory) e
 		return s.memoryRepo.UpdateMemory(memory)
 	}
 	return nil
+}
+
+// ReindexAll 按数据库记录重建全部长期记忆向量，并优先复用已有向量 ID。
+func (s *MemoryService) ReindexAll(ctx context.Context) error {
+	if s.vectorStore == nil {
+		return fmt.Errorf("memory vector store not available")
+	}
+	const pageSize = 100
+	var reindexErrors []error
+	for offset := 0; ; {
+		memories, err := s.memoryRepo.ListForReindex(offset, pageSize)
+		if err != nil {
+			return fmt.Errorf("读取长期记忆失败: %w", err)
+		}
+		for _, memory := range memories {
+			if err := s.indexMemory(ctx, memory); err != nil {
+				reindexErrors = append(reindexErrors, fmt.Errorf("重建长期记忆索引 %d 失败: %w", memory.ID, err))
+			}
+		}
+		if len(memories) < pageSize {
+			break
+		}
+		offset += len(memories)
+	}
+	return errors.Join(reindexErrors...)
 }
 
 func (s *MemoryService) saveMemberProfile(item extractedMemberProfile, chatRoomID string) error {

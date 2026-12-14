@@ -43,10 +43,11 @@ func (c ClientResponse[T]) CheckError(err error) error {
 		return nil
 	case -7:
 		return errors.New("已退出登录")
-	case -1, -2, -3, -4, -5, -6, -8, -9, -10, -11, -12, -13:
-		return errors.New(c.Message)
 	}
-	return nil
+	if c.Message != "" {
+		return fmt.Errorf("协议请求失败（错误码 %d）：%s", c.Code, c.Message)
+	}
+	return fmt.Errorf("协议请求失败（错误码 %d）", c.Code)
 }
 
 type Client struct {

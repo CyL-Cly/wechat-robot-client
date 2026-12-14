@@ -327,6 +327,7 @@ func turnNote(raw json.RawMessage, threadID, turnID string, parts *[]string) (st
 		Method string `json:"method"`
 		Params struct {
 			ThreadID string `json:"threadId"`
+			TurnID   string `json:"turnId"`
 			Item     struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -352,7 +353,9 @@ func turnNote(raw json.RawMessage, threadID, turnID string, parts *[]string) (st
 		return "", true, errors.New("仅文本模式不可用")
 	}
 	if strings.Contains(note.Method, "agentMessage") && strings.TrimSpace(note.Params.Item.Text) != "" {
-		*parts = append(*parts, note.Params.Item.Text)
+		if turnID == "" || note.Params.TurnID == "" || note.Params.TurnID == turnID {
+			*parts = append(*parts, note.Params.Item.Text)
+		}
 	}
 	if note.Method != "turn/completed" {
 		return "", false, nil

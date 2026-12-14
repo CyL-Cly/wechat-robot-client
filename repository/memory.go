@@ -57,6 +57,12 @@ func (r *Memory) UpdateMemory(memory *model.Memory) error {
 	return r.DB.WithContext(r.Ctx).Where("id = ?", memory.ID).Updates(memory).Error
 }
 
+func (r *Memory) ListForReindex(offset, limit int) ([]*model.Memory, error) {
+	var memories []*model.Memory
+	err := r.DB.WithContext(r.Ctx).Order("id ASC").Offset(offset).Limit(limit).Find(&memories).Error
+	return memories, err
+}
+
 func (r *Memory) GetMemoriesByVectorIDs(vectorIDs []string) ([]*model.Memory, error) {
 	if len(vectorIDs) == 0 {
 		return nil, nil

@@ -387,7 +387,7 @@ func (s *ChatRoomService) GroupDelChatRoomMember(chatRoomID string, memberIDs []
 	if err != nil {
 		return err
 	}
-	return s.crmRepo.DeleteChatRoomMembers(memberIDs)
+	return s.crmRepo.DeleteChatRoomMembers(chatRoomID, memberIDs)
 }
 
 func (s *ChatRoomService) GroupQuit(chatRoomID string) error {

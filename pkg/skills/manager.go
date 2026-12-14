@@ -188,6 +188,9 @@ func (m *SkillsManager) ReadResource(skillName, relativePath string) (string, er
 	if !ok {
 		return "", fmt.Errorf("skill '%s' not found", skillName)
 	}
+	if !skill.Enabled {
+		return "", fmt.Errorf("skill '%s' is disabled", skillName)
+	}
 
 	return ReadSkillResource(skill.Path, relativePath)
 }
@@ -506,6 +509,9 @@ func (m *SkillsManager) executeScript(robotCtx robotctx.RobotContext, argsJSON s
 	m.mu.RUnlock()
 	if !ok {
 		return "", fmt.Errorf("skill '%s' not found", args.SkillName)
+	}
+	if !skill.Enabled {
+		return "", fmt.Errorf("skill '%s' is disabled", args.SkillName)
 	}
 
 	// 安全检查：防止路径遍历

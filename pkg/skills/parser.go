@@ -179,19 +179,45 @@ func LoadSkillFull(skillDir string) (*Skill, error) {
 
 // ReadSkillResource 读取 Skill 中的附属文件（scripts/、references/、assets/ 等）
 func ReadSkillResource(skillDir, relativePath string) (string, error) {
-	// 安全检查：防止路径穿越
-	absPath := filepath.Join(skillDir, relativePath)
-	absSkillDir, _ := filepath.Abs(skillDir)
-	absFile, _ := filepath.Abs(absPath)
-
-	if !strings.HasPrefix(absFile, absSkillDir) {
+	if filepath.IsAbs(relativePath) {
+		return "", fmt.Errorf("path traversal detected: %s", relativePath)
+	}
+	absSkillDir, err := filepath.Abs(skillDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve skill directory: %w", err)
+	}
+	absFile, err := filepath.Abs(filepath.Join(absSkillDir, relativePath))
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve resource path: %w", err)
+	}
+	if !pathWithinDirectory(absSkillDir, absFile) {
 		return "", fmt.Errorf("path traversal detected: %s", relativePath)
 	}
 
-	data, err := os.ReadFile(absPath)
+	resolvedSkillDir, err := filepath.EvalSymlinks(absSkillDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve skill directory: %w", err)
+	}
+	resolvedFile, err := filepath.EvalSymlinks(absFile)
+	if err != nil {
+		return "", fmt.Errorf("failed to read resource %s: %w", relativePath, err)
+	}
+	if !pathWithinDirectory(resolvedSkillDir, resolvedFile) {
+		return "", fmt.Errorf("path traversal detected: %s", relativePath)
+	}
+
+	data, err := os.ReadFile(resolvedFile)
 	if err != nil {
 		return "", fmt.Errorf("failed to read resource %s: %w", relativePath, err)
 	}
 
 	return string(data), nil
+}
+
+func pathWithinDirectory(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

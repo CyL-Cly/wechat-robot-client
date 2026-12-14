@@ -47,6 +47,16 @@ func (r *KnowledgeDocument) DeleteByTitle(title string) error {
 	return r.DB.WithContext(r.Ctx).Where("title = ?", title).Delete(&model.KnowledgeDocument{}).Error
 }
 
+// ReplaceByTitle 原子替换一个文档的全部分块，插入失败时保留旧分块。
+func (r *KnowledgeDocument) ReplaceByTitle(oldTitle string, docs []*model.KnowledgeDocument) error {
+	return r.DB.WithContext(r.Ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("title = ?", oldTitle).Delete(&model.KnowledgeDocument{}).Error; err != nil {
+			return err
+		}
+		return NewKnowledgeDocumentRepo(r.Ctx, tx).BatchCreate(docs)
+	})
+}
+
 func (r *KnowledgeDocument) DeleteByCategory(category string) error {
 	return r.DB.WithContext(r.Ctx).Where("category = ?", category).Delete(&model.KnowledgeDocument{}).Error
 }
@@ -88,6 +98,28 @@ func (r *KnowledgeDocument) Enabled(id int64) error {
 
 func (r *KnowledgeDocument) Disabled(id int64) error {
 	return r.DB.WithContext(r.Ctx).Model(&model.KnowledgeDocument{}).Where("id = ?", id).Update("enabled", false).Error
+}
+
+func (r *KnowledgeDocument) SetEnabledByTitle(title string, enabled bool) error {
+	return r.DB.WithContext(r.Ctx).Model(&model.KnowledgeDocument{}).
+		Where("title = ?", title).
+		Updates(map[string]any{"enabled": enabled, "updated_at": time.Now().Unix()}).Error
+}
+
+func (r *KnowledgeDocument) GetEnabledDocumentIDs(ids []int64) (map[int64]struct{}, error) {
+	result := make(map[int64]struct{}, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var enabledIDs []int64
+	if err := r.DB.WithContext(r.Ctx).Model(&model.KnowledgeDocument{}).
+		Where("id IN ? AND enabled = ?", ids, true).Pluck("id", &enabledIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range enabledIDs {
+		result[id] = struct{}{}
+	}
+	return result, nil
 }
 
 // ExistsByTitle 检查指定标题的文档是否已存在

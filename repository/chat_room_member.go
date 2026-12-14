@@ -170,12 +170,11 @@ func (c *ChatRoomMember) UpdateByID(id int64, data map[string]any) error {
 	return c.DB.WithContext(c.Ctx).Model(&model.ChatRoomMember{}).Where("id = ?", id).Updates(data).Error
 }
 
-func (c *ChatRoomMember) DeleteChatRoomMembers(memberIDs []string) error {
+func (c *ChatRoomMember) DeleteChatRoomMembers(chatRoomID string, memberIDs []string) error {
+	now := time.Now().Unix()
 	return c.DB.WithContext(c.Ctx).Model(&model.ChatRoomMember{}).
-		Where("wechat_id IN (?)", memberIDs).
-		Update("is_leaved", 1).
-		Update("leaved_at", time.Now().Unix()).
-		Error
+		Where("chat_room_id = ? AND wechat_id IN (?)", chatRoomID, memberIDs).
+		Updates(map[string]any{"is_leaved": 1, "leaved_at": now}).Error
 }
 
 func (c *ChatRoomMember) AtomicUpdateScores(chatRoomID, wechatID string, updates map[string]any) error {

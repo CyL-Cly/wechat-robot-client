@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 	"wechat-robot-client/dto"
@@ -175,8 +176,8 @@ func (m *Message) GetFriendAIMessageContext(message *model.Message) ([]*model.Me
 		Where("from_wxid = ?", message.FromWxID).
 		Where("created_at >= ?", tenMinutesAgo).
 		Where("`type` in (1, 3) OR (`type` = 49 AND `app_msg_type` = 57)").
-		Find(&messages).
-		Order("id ASC").Error
+		Order("id ASC").
+		Find(&messages).Error
 	if err != nil {
 		return nil, err
 	}
@@ -200,8 +201,8 @@ func (m *Message) GetChatRoomAIMessageContext(message *model.Message) ([]*model.
 		Where("(sender_wxid = ? AND is_ai_context = 1) OR reply_wxid = ?", message.SenderWxID, message.SenderWxID).
 		Where("created_at >= ?", tenMinutesAgo).
 		Where("`type` in (1, 3) OR (`type` = 49 AND `app_msg_type` = 57)").
-		Find(&messages).
-		Order("id ASC").Error
+		Order("id ASC").
+		Find(&messages).Error
 	if err != nil {
 		return nil, err
 	}
@@ -358,6 +359,39 @@ func (m *Message) GetLastMonthChatRommRank(self, chatRoomID string) ([]*dto.Chat
 
 func (m *Message) Create(data *model.Message) error {
 	return m.DB.WithContext(m.Ctx).Create(data).Error
+}
+
+var errMessageAlreadyReceived = errors.New("message already received")
+
+// CreateReceived 在同一事务中写入接收收据和消息，唯一冲突时不执行后续副作用。
+func (m *Message) CreateReceived(data *model.Message, robotCode string) (bool, error) {
+	if data == nil {
+		return false, errors.New("message is nil")
+	}
+	if data.MsgId <= 0 {
+		return true, m.Create(data)
+	}
+
+	err := m.DB.WithContext(m.Ctx).Transaction(func(tx *gorm.DB) error {
+		receipt := model.MessageReceipt{RobotCode: robotCode, MsgID: data.MsgId, CreatedAt: time.Now().Unix()}
+		if err := tx.Create(&receipt).Error; err != nil {
+			var count int64
+			queryErr := tx.Model(&model.MessageReceipt{}).
+				Where("robot_code = ? AND msg_id = ?", robotCode, data.MsgId).Count(&count).Error
+			if queryErr == nil && count > 0 {
+				return errMessageAlreadyReceived
+			}
+			return err
+		}
+		return tx.Create(data).Error
+	})
+	if errors.Is(err, errMessageAlreadyReceived) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (m *Message) Update(data *model.Message) error {

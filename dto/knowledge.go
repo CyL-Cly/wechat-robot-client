@@ -32,8 +32,8 @@ type ListKnowledgeRequest struct {
 
 // DeleteKnowledgeRequest 删除知识库文档请求
 type DeleteKnowledgeRequest struct {
-	ID    int64  `json:"id" binding:"required"`
-	Title string `json:"title" binding:"required"`
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
 }
 
 // AddImageKnowledgeRequest 添加图片知识库文档请求

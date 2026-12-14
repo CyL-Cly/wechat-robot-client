@@ -218,7 +218,7 @@ docker network create wechat-robot
 # windows，<A_LAN_IP> 替换成局域网 ip
 powershell -ExecutionPolicy Bypass -File ./gen-self-signed-cert.ps1 -IpAddresses <A_LAN_IP>
 # mac 电脑，windows 电脑如果有 Git Bash 也可以用这个命令，<A_LAN_IP> 替换成局域网 ip
-sh .deploy/local/gen-self-signed-cert.sh --ip <A_LAN_IP>
+sh ./gen-self-signed-cert.sh --ip <A_LAN_IP>
 
 # 通过docker-compose启动容器，下面两个命令，哪个能用就用哪个
 docker compose up -d

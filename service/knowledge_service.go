@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 	"wechat-robot-client/interface/ai"
 	"wechat-robot-client/model"
@@ -21,12 +23,19 @@ const (
 	chunkOverlap = 50
 )
 
+type knowledgeVectorStore interface {
+	IndexKnowledge(ctx context.Context, robotCode string, docID int64, category, title, content string) (string, error)
+	SearchKnowledge(ctx context.Context, robotCode string, query, category string, topK int) ([]ai.VectorSearchResult, error)
+	SearchKnowledgeByCategories(ctx context.Context, robotCode string, query string, categories []string, topK int) ([]ai.VectorSearchResult, error)
+	DeleteVectors(ctx context.Context, collection string, ids []string) error
+}
+
 // KnowledgeService 知识库管理服务
 type KnowledgeService struct {
 	db           *gorm.DB
 	docRepo      *repository.KnowledgeDocument
 	categoryRepo *repository.KnowledgeCategory
-	vectorStore  *VectorStoreService
+	vectorStore  knowledgeVectorStore
 }
 
 // NewKnowledgeService 创建知识库服务
@@ -91,6 +100,9 @@ func (s *KnowledgeService) AddDocument(ctx context.Context, title, content, sour
 	if err := s.docRepo.BatchCreate(docs); err != nil {
 		return fmt.Errorf("save documents: %w", err)
 	}
+	if s.vectorStore == nil {
+		return nil
+	}
 
 	// 异步向量化
 	go func() {
@@ -109,15 +121,18 @@ func (s *KnowledgeService) AddDocument(ctx context.Context, title, content, sour
 	return nil
 }
 
-// UpdateDocument 更新知识库文档（删除旧分块/向量，重新分块并向量化）
+// UpdateDocument 更新知识库文档。新分块写入失败时保留旧分块和旧向量。
 func (s *KnowledgeService) UpdateDocument(ctx context.Context, id int64, title, content, source string) error {
+	chunks := splitTextIntoChunks(content, chunkSize, chunkOverlap)
+	if len(chunks) == 0 {
+		return fmt.Errorf("content is empty")
+	}
+
 	doc, err := s.docRepo.GetByID(id)
 	if err != nil || doc == nil {
 		return fmt.Errorf("文档不存在")
 	}
-
 	oldTitle := doc.Title
-
 	if title != oldTitle {
 		exists, err := s.docRepo.ExistsByTitle(title)
 		if err != nil {
@@ -128,28 +143,10 @@ func (s *KnowledgeService) UpdateDocument(ctx context.Context, id int64, title, 
 		}
 	}
 
-	// 删除旧向量
 	vectorIDs, err := s.docRepo.GetAllVectorIDs(oldTitle)
 	if err != nil {
 		return fmt.Errorf("get old vector ids: %w", err)
 	}
-	if len(vectorIDs) > 0 && s.vectorStore != nil {
-		if err := s.vectorStore.DeleteVectors(ctx, "knowledge", vectorIDs); err != nil {
-			log.Printf("[Knowledge] 删除旧向量失败: %v", err)
-		}
-	}
-
-	// 删除旧文档记录
-	if err := s.docRepo.DeleteByTitle(oldTitle); err != nil {
-		return fmt.Errorf("delete old documents: %w", err)
-	}
-
-	// 重新分块
-	chunks := splitTextIntoChunks(content, chunkSize, chunkOverlap)
-	if len(chunks) == 0 {
-		return fmt.Errorf("content is empty")
-	}
-
 	docs := make([]*model.KnowledgeDocument, 0, len(chunks))
 	for i, chunk := range chunks {
 		docs = append(docs, &model.KnowledgeDocument{
@@ -159,12 +156,21 @@ func (s *KnowledgeService) UpdateDocument(ctx context.Context, id int64, title, 
 			Category:   doc.Category,
 			ChunkIndex: i,
 			ChunkTotal: len(chunks),
-			Enabled:    true,
+			Enabled:    doc.Enabled,
 		})
 	}
-
-	if err := s.docRepo.BatchCreate(docs); err != nil {
+	if err := s.docRepo.ReplaceByTitle(oldTitle, docs); err != nil {
 		return fmt.Errorf("save documents: %w", err)
+	}
+
+	// 数据库替换成功后才删除旧向量，失败路径仍可使用旧文档检索。
+	if len(vectorIDs) > 0 && s.vectorStore != nil {
+		if err := s.vectorStore.DeleteVectors(ctx, "knowledge", vectorIDs); err != nil {
+			log.Printf("[Knowledge] 删除旧向量失败: %v", err)
+		}
+	}
+	if s.vectorStore == nil {
+		return nil
 	}
 
 	// 异步向量化
@@ -177,7 +183,9 @@ func (s *KnowledgeService) UpdateDocument(ctx context.Context, id int64, title, 
 				continue
 			}
 			d.VectorID = vectorID
-			s.docRepo.Update(d)
+			if err := s.docRepo.Update(d); err != nil {
+				log.Printf("[Knowledge] 保存文档向量 ID 失败 %d: %v", d.ID, err)
+			}
 		}
 	}()
 
@@ -221,11 +229,53 @@ func (s *KnowledgeService) ListDocuments(ctx context.Context, category string, p
 }
 
 func (s *KnowledgeService) EnableDocument(ctx context.Context, id int64) error {
-	return s.docRepo.Enabled(id)
+	doc, err := s.docRepo.GetByID(id)
+	if err != nil {
+		return err
+	}
+	if doc == nil {
+		return fmt.Errorf("document not found")
+	}
+	return s.docRepo.SetEnabledByTitle(doc.Title, true)
 }
 
 func (s *KnowledgeService) DisableDocument(ctx context.Context, id int64) error {
-	return s.docRepo.Disabled(id)
+	doc, err := s.docRepo.GetByID(id)
+	if err != nil {
+		return err
+	}
+	if doc == nil {
+		return fmt.Errorf("document not found")
+	}
+	return s.docRepo.SetEnabledByTitle(doc.Title, false)
+}
+
+func (s *KnowledgeService) filterEnabledResults(results []ai.VectorSearchResult) ([]ai.VectorSearchResult, error) {
+	if len(results) == 0 {
+		return results, nil
+	}
+	ids := make([]int64, 0, len(results))
+	for _, result := range results {
+		id, err := strconv.ParseInt(result.Payload["doc_id"], 10, 64)
+		if err == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	enabledIDs, err := s.docRepo.GetEnabledDocumentIDs(ids)
+	if err != nil {
+		return nil, fmt.Errorf("检查知识库文档启用状态失败: %w", err)
+	}
+	filtered := make([]ai.VectorSearchResult, 0, len(results))
+	for _, result := range results {
+		id, err := strconv.ParseInt(result.Payload["doc_id"], 10, 64)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if _, enabled := enabledIDs[id]; enabled {
+			filtered = append(filtered, result)
+		}
+	}
+	return filtered, nil
 }
 
 // SearchKnowledge 搜索知识库（混合检索：向量 + 关键词）
@@ -233,20 +283,32 @@ func (s *KnowledgeService) SearchKnowledge(ctx context.Context, query, category 
 	if s.vectorStore == nil {
 		return nil, fmt.Errorf("vector store not available")
 	}
-	return s.vectorStore.SearchKnowledge(ctx, vars.RobotRuntime.RobotCode, query, category, limit)
+	results, err := s.vectorStore.SearchKnowledge(ctx, vars.RobotRuntime.RobotCode, query, category, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.filterEnabledResults(results)
 }
 
 func (s *KnowledgeService) SearchKnowledgeByCategories(ctx context.Context, query string, categories []string, limit int) ([]ai.VectorSearchResult, error) {
 	if s.vectorStore == nil {
 		return nil, fmt.Errorf("vector store not available")
 	}
-	return s.vectorStore.SearchKnowledgeByCategories(ctx, vars.RobotRuntime.RobotCode, query, categories, limit)
+	results, err := s.vectorStore.SearchKnowledgeByCategories(ctx, vars.RobotRuntime.RobotCode, query, categories, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.filterEnabledResults(results)
 }
 
 // ReindexAll 重建所有知识库向量索引
 func (s *KnowledgeService) ReindexAll(ctx context.Context) error {
+	if s.vectorStore == nil {
+		return fmt.Errorf("vector store not available")
+	}
 	page := 1
 	pageSize := 100
+	var reindexErrors []error
 	for {
 		docs, total, err := s.docRepo.List("", appx.Pager{
 			PageIndex: page,
@@ -257,19 +319,21 @@ func (s *KnowledgeService) ReindexAll(ctx context.Context) error {
 			return err
 		}
 		for _, doc := range docs {
-			// 获取该 title 的所有 chunks
 			chunks, err := s.docRepo.GetByTitle(doc.Title)
 			if err != nil {
+				reindexErrors = append(reindexErrors, fmt.Errorf("读取文档 %q 分块失败: %w", doc.Title, err))
 				continue
 			}
 			for _, chunk := range chunks {
 				vectorID, err := s.vectorStore.IndexKnowledge(ctx, vars.RobotRuntime.RobotCode, chunk.ID, chunk.Category, chunk.Title, chunk.Content)
 				if err != nil {
-					log.Printf("[Knowledge] 重建索引失败 %d: %v", chunk.ID, err)
+					reindexErrors = append(reindexErrors, fmt.Errorf("重建文档索引 %d 失败: %w", chunk.ID, err))
 					continue
 				}
 				chunk.VectorID = vectorID
-				s.docRepo.Update(chunk)
+				if err := s.docRepo.Update(chunk); err != nil {
+					reindexErrors = append(reindexErrors, fmt.Errorf("保存文档向量 ID %d 失败: %w", chunk.ID, err))
+				}
 			}
 		}
 		if int64(page*pageSize) >= total {
@@ -277,7 +341,7 @@ func (s *KnowledgeService) ReindexAll(ctx context.Context) error {
 		}
 		page++
 	}
-	return nil
+	return errors.Join(reindexErrors...)
 }
 
 // splitTextIntoChunks 将文本按固定大小分块（带重叠）

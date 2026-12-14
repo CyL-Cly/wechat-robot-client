@@ -1,6 +1,8 @@
 package model
 
 import (
+	"encoding/json"
+
 	"gorm.io/datatypes"
 )
 
@@ -85,6 +87,25 @@ type GlobalSettings struct {
 	ImageEmbeddingBaseURL     *string             `gorm:"column:image_embedding_base_url;type:varchar(255);default:'';comment:图片嵌入API地址(为空时复用ChatBaseURL)" json:"image_embedding_base_url"`
 	ImageEmbeddingAPIKey      *string             `gorm:"column:image_embedding_api_key;type:varchar(255);default:'';comment:图片嵌入API密钥(为空时复用ChatAPIKey)" json:"image_embedding_api_key"`
 	ImageEmbeddingDimension   *int                `gorm:"column:image_embedding_dimension;default:0;comment:图片嵌入向量维度" json:"image_embedding_dimension"`
+	SubmittedFields           map[string]struct{} `gorm:"-" json:"-"`
+}
+
+func (s *GlobalSettings) UnmarshalJSON(data []byte) error {
+	type globalSettingsAlias GlobalSettings
+	var decoded globalSettingsAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var submitted map[string]json.RawMessage
+	if err := json.Unmarshal(data, &submitted); err != nil {
+		return err
+	}
+	*s = GlobalSettings(decoded)
+	s.SubmittedFields = make(map[string]struct{}, len(submitted))
+	for key := range submitted {
+		s.SubmittedFields[key] = struct{}{}
+	}
+	return nil
 }
 
 // TableName 设置表名

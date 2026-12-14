@@ -17,8 +17,7 @@ import (
 )
 
 type SearchKnowledgeTool struct {
-	KnowledgeService   ai.KnowledgeService
-	cachedSystemPrompt string
+	KnowledgeService ai.KnowledgeService
 }
 
 func NewSearchKnowledgeTool(knowledgeService ai.KnowledgeService) OpenAITool {
@@ -54,12 +53,6 @@ func (t *SearchKnowledgeTool) GetOpenAITool(robotCtx *robotctx.RobotContext) *op
 }
 
 func (t *SearchKnowledgeTool) BuildSystemPrompt(ctx context.Context, robotCtx *robotctx.RobotContext) (string, error) {
-	if t.cachedSystemPrompt != "" {
-		systemPrompt := t.cachedSystemPrompt
-		t.cachedSystemPrompt = "" // 使用一次后清空缓存，确保后续能获取到最新的群聊设置和知识库绑定信息
-		return systemPrompt, nil
-	}
-
 	if t.KnowledgeService == nil || !strings.HasSuffix(robotCtx.FromWxID, "@chatroom") {
 		return "", nil
 	}
@@ -134,9 +127,7 @@ func (t *SearchKnowledgeTool) BuildSystemPrompt(ctx context.Context, robotCtx *r
 	}
 
 	robotCtx.KnowledgeBaseCodes = validCodes
-	t.cachedSystemPrompt = sb.String()
-
-	return t.cachedSystemPrompt, nil
+	return sb.String(), nil
 }
 
 func (t *SearchKnowledgeTool) ExecuteToolCall(ctx context.Context, robotCtx *robotctx.RobotContext, toolCall openai.ChatCompletionMessageToolCallUnion) (string, bool, error) {

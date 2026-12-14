@@ -28,6 +28,7 @@ func autoMigrateTasks() []migrateTask {
 				&model.ChatRoomSettings{},
 				&model.ChatRoomMember{},
 				&model.FriendSettings{},
+				&model.MessageReceipt{},
 				&model.KnowledgeDocument{},
 				&model.ImageKnowledgeDocument{},
 				&model.KnowledgeCategory{},

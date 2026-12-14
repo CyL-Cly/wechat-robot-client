@@ -11,9 +11,7 @@ import (
 	"wechat-robot-client/vars"
 )
 
-type ChatRoomWxhbNotifyPlugin struct {
-	NotifyMemberList []string
-}
+type ChatRoomWxhbNotifyPlugin struct{}
 
 func NewChatRoomWxhbNotifyPlugin() plugin.MessageHandler {
 	return &ChatRoomWxhbNotifyPlugin{}
@@ -32,35 +30,40 @@ func (p *ChatRoomWxhbNotifyPlugin) Match(ctx *plugin.MessageContext) bool {
 }
 
 func (p *ChatRoomWxhbNotifyPlugin) PreAction(ctx *plugin.MessageContext) bool {
+	_, ok := p.notifyMemberList(ctx)
+	return ok
+}
+
+func (p *ChatRoomWxhbNotifyPlugin) notifyMemberList(ctx *plugin.MessageContext) ([]string, bool) {
 	if !NewChatRoomCommonPlugin().PreAction(ctx) {
-		return false
+		return nil, false
 	}
 	chatRoomSettings, err := service.NewChatRoomSettingsService(context.Background()).GetChatRoomSettings(ctx.Message.FromWxID)
 	if err != nil {
 		log.Printf("获取群设置失败: %v", err)
-		return false
+		return nil, false
 	}
 	if chatRoomSettings == nil {
 		log.Printf("群设置不存在: 群ID=%s", ctx.Message.FromWxID)
-		return false
+		return nil, false
 	}
 	if chatRoomSettings.WxhbNotifyEnabled == nil || !*chatRoomSettings.WxhbNotifyEnabled {
 		log.Printf("群红包通知未开启: 群ID=%s", ctx.Message.FromWxID)
-		return false
+		return nil, false
 	}
 	if chatRoomSettings.WxhbNotifyMemberList == nil || *chatRoomSettings.WxhbNotifyMemberList == "" {
 		log.Printf("群红包通知成员列表为空: 群ID=%s", ctx.Message.FromWxID)
-		return false
+		return nil, false
 	}
-	p.NotifyMemberList = strings.Split(*chatRoomSettings.WxhbNotifyMemberList, ",")
-	return true
+	return strings.Split(*chatRoomSettings.WxhbNotifyMemberList, ","), true
 }
 
 func (p *ChatRoomWxhbNotifyPlugin) PostAction(ctx *plugin.MessageContext) {
 }
 
 func (p *ChatRoomWxhbNotifyPlugin) Run(ctx *plugin.MessageContext) {
-	if !p.PreAction(ctx) {
+	notifyMemberList, ok := p.notifyMemberList(ctx)
+	if !ok {
 		return
 	}
 
@@ -96,7 +99,7 @@ func (p *ChatRoomWxhbNotifyPlugin) Run(ctx *plugin.MessageContext) {
 		exclusiveRecv = xmlMessage.AppMsg.WcPayInfo.ExclusiveRecvUsername
 	}
 
-	notifyTargets := p.buildNotifyTargets(ctx.Message.SenderWxID, exclusiveRecv)
+	notifyTargets := p.buildNotifyTargets(notifyMemberList, ctx.Message.SenderWxID, exclusiveRecv)
 	if len(notifyTargets) == 0 {
 		return
 	}
@@ -104,13 +107,13 @@ func (p *ChatRoomWxhbNotifyPlugin) Run(ctx *plugin.MessageContext) {
 	_ = ctx.MessageService.SendTextMessage(ctx.Message.FromWxID, notifyText, notifyTargets...)
 }
 
-func (p *ChatRoomWxhbNotifyPlugin) buildNotifyTargets(senderWxID, exclusiveRecvUsername string) []string {
+func (p *ChatRoomWxhbNotifyPlugin) buildNotifyTargets(notifyMemberList []string, senderWxID, exclusiveRecvUsername string) []string {
 	senderWxID = strings.TrimSpace(senderWxID)
 	exclusiveRecvUsername = strings.TrimSpace(exclusiveRecvUsername)
 
-	uniqueNotifyMembers := make([]string, 0, len(p.NotifyMemberList))
-	memberSet := make(map[string]struct{}, len(p.NotifyMemberList))
-	for _, member := range p.NotifyMemberList {
+	uniqueNotifyMembers := make([]string, 0, len(notifyMemberList))
+	memberSet := make(map[string]struct{}, len(notifyMemberList))
+	for _, member := range notifyMemberList {
 		member = strings.TrimSpace(member)
 		if member == "" {
 			continue

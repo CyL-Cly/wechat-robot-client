@@ -3,8 +3,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"time"
 	"wechat-robot-client/dto"
+	"wechat-robot-client/interface/ai"
 	"wechat-robot-client/pkg/appx"
 	"wechat-robot-client/pkg/qdrantx"
 	"wechat-robot-client/service"
@@ -18,6 +21,33 @@ type Knowledge struct{}
 
 func NewKnowledgeController() *Knowledge {
 	return &Knowledge{}
+}
+
+func runKnowledgeReindexTask(name string, task func(context.Context) error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.Printf("[Reindex] %s任务 panic: %v", name, recovered)
+			}
+		}()
+		if err := task(ctx); err != nil {
+			log.Printf("[Reindex] %s任务失败: %v", name, err)
+		}
+	}()
+}
+
+func reindexKnowledgeAndMemory(ctx context.Context, knowledge ai.KnowledgeService, memory ai.MemoryService) error {
+	if err := knowledge.ReindexAll(ctx); err != nil {
+		return fmt.Errorf("知识库重建失败: %w", err)
+	}
+	if memory != nil {
+		if err := memory.ReindexAll(ctx); err != nil {
+			return fmt.Errorf("长期记忆重建失败: %w", err)
+		}
+	}
+	return nil
 }
 
 // AddDocument 添加知识库文档
@@ -156,11 +186,7 @@ func (k *Knowledge) SearchKnowledge(c *gin.Context) {
 // ReindexAll 重建知识库索引
 func (k *Knowledge) ReindexAll(c *gin.Context) {
 	resp := appx.NewResponse(c)
-	go func() {
-		if err := vars.KnowledgeService.ReindexAll(c.Request.Context()); err != nil {
-			// 异步执行，日志记录即可
-		}
-	}()
+	runKnowledgeReindexTask("文本知识库", vars.KnowledgeService.ReindexAll)
 	resp.ToResponse("reindex started")
 }
 
@@ -289,11 +315,7 @@ func (k *Knowledge) ReindexAllImages(c *gin.Context) {
 		resp.ToErrorResponse(errors.New("图片知识库服务未初始化"))
 		return
 	}
-	go func() {
-		if err := vars.ImageKnowledgeService.ReindexAll(c.Request.Context()); err != nil {
-			// 异步执行，日志记录即可
-		}
-	}()
+	runKnowledgeReindexTask("图片知识库", vars.ImageKnowledgeService.ReindexAll)
 	resp.ToResponse("image reindex started")
 }
 
@@ -322,35 +344,32 @@ func (k *Knowledge) ReindexAllVectors(c *gin.Context) {
 		textDim = uint64(v)
 	}
 
-	go func() {
-		bgCtx := context.Background()
+	runKnowledgeReindexTask("全量向量", func(bgCtx context.Context) error {
 		log.Printf("[ReindexAll] 开始全量重建向量索引，文本维度 %d", textDim)
 
-		// 1. 删除并重建文本集合
 		textCollections := []string{
 			qdrantx.CollectionMemories,
 			qdrantx.CollectionKnowledge,
 		}
 		for _, col := range textCollections {
 			if err := vars.QdrantClient.DeleteCollection(bgCtx, col); err != nil {
-				log.Printf("[ReindexAll] 删除集合 %s 失败: %v", col, err)
-				return
+				return fmt.Errorf("删除集合 %s: %w", col, err)
 			}
 			if err := vars.QdrantClient.InitCollection(bgCtx, col, textDim); err != nil {
-				log.Printf("[ReindexAll] 重建集合 %s 失败: %v", col, err)
-				return
+				return fmt.Errorf("重建集合 %s: %w", col, err)
 			}
 		}
 		log.Printf("[ReindexAll] 文本集合重建完成")
 
-		// 2. 重建知识库向量
-		if err := vars.KnowledgeService.ReindexAll(bgCtx); err != nil {
-			log.Printf("[ReindexAll] 知识库重建失败: %v", err)
+		if err := reindexKnowledgeAndMemory(bgCtx, vars.KnowledgeService, vars.MemoryService); err != nil {
+			return err
 		}
-		log.Printf("[ReindexAll] 知识库向量重建完成")
-
+		if vars.MemoryService == nil {
+			log.Printf("[ReindexAll] 长期记忆服务已禁用，跳过记忆重建")
+		}
 		log.Printf("[ReindexAll] 全量重建完成")
-	}()
+		return nil
+	})
 
 	resp.ToResponse("reindex-all started")
 }
